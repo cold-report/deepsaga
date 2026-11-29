@@ -12,7 +12,7 @@
 import { DEFAULT_CHAT_MODEL } from '../api/chatConfig.js'
 import { streamChatMessage } from '../api/client.js'
 import type { CreateMessageRequest } from '../api/types.js'
-import { useSettings } from '../settings.js'
+import { useSettings, resolvePromptIsolation } from '../settings.js'
 import { useChatStore } from './store.js'
 import { getVisibleMessages } from './branches.js'
 import { findSessionCharacterCard } from './roleplay.js'
@@ -169,8 +169,14 @@ export const generateReplySuggestions = async ({
   const prompt = settings.systemPrompt.trim()
   const promptBound = settings.promptSessionIds === null || settings.promptSessionIds.includes(sessionId)
   const personaBound = settings.personaSessionIds === null || settings.personaSessionIds.includes(sessionId)
-  // 系统提示词未绑定到本会话时视同空提示词，与主请求装配保持同一口径。
-  const handwrittenActive = settings.systemPromptEnabled && Boolean(prompt) && promptBound
+  const { systemIsolated, personaIsolated } = resolvePromptIsolation(
+    settings.promptSessionIds,
+    settings.personaSessionIds,
+    sessionId
+  )
+  // 系统提示词未绑定到本会话时视同空提示词，与主请求装配保持同一口径；隔离会话不受全局开关影响。
+  const handwrittenActive =
+    (settings.systemPromptEnabled && Boolean(prompt) && promptBound) || (systemIsolated && Boolean(prompt))
   const promptEmpty = !handwrittenActive
   const promptIsDefault = !promptEmpty && prompt === SYSTEM_PROMPT
   const activeCard = findSessionCharacterCard(settings.characterCards, session)
@@ -181,7 +187,9 @@ export const generateReplySuggestions = async ({
       settings.basicRoleplayEnabled &&
       settings.suppressionPersona.trim()
   )
-  const personaActive = (personaExplicit || !sessionHasMessages) && personaBound && personaConfigured && !activeCard
+  const personaActive =
+    ((personaExplicit || !sessionHasMessages) && personaBound && personaConfigured && !activeCard) ||
+    (personaIsolated && Boolean(settings.suppressionPersona.trim()))
   // 基础扮演接管空/默认提示词时没有实体卡，这里补一张只用于读懂语气的轻量卡。
   const basicRoleplay =
     personaActive ||

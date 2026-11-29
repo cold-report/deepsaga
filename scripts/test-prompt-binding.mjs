@@ -41,6 +41,9 @@ const {
   freezePromptSourceSessions,
   upsertPromptLock,
   clearPromptLocks,
+  resolvePromptIsolation,
+  pruneSessionPromptBindings,
+  pruneInvalidSessionPromptBindings,
 } = await import('../src/services/settings.ts')
 
 useSettings.setState({
@@ -154,6 +157,61 @@ assert.equal(state.promptLocks['locked-persona'], undefined, '按来源清理时
 assert.equal(state.promptLocks['locked-system'].source, 'system', '按来源清理时保留另一来源快照')
 clearPromptLocks()
 assert.deepEqual(useSettings.getState().promptLocks, {}, '复位角色表达设定时清空全部冻结快照')
+
+// 隔离区判定：只有显式数组成员才算隔离；旧版全局记录 null 不进入隔离模型。
+useSettings.setState({ promptSessionIds: ['iso-sys'], personaSessionIds: ['iso-per'] })
+let isolation = resolvePromptIsolation(
+  useSettings.getState().promptSessionIds,
+  useSettings.getState().personaSessionIds,
+  'iso-sys'
+)
+assert.equal(isolation.systemIsolated, true, '系统侧显式绑定会话应判定为系统隔离')
+assert.equal(isolation.personaIsolated, false, '同一会话不得同时计入预设隔离')
+isolation = resolvePromptIsolation(null, null, 'legacy-global')
+assert.equal(isolation.systemIsolated, false, '旧版全局记录不得视为显式隔离')
+assert.equal(isolation.personaIsolated, false, '旧版全局记录不得视为显式隔离')
+
+// 删除会话级联：从两侧隔离绑定与冻结快照中一并移除。
+useSettings.setState({
+  promptSessionIds: ['keep-sys', 'gone'],
+  personaSessionIds: ['gone', 'keep-per'],
+  promptLocks: {
+    gone: { source: 'system', text: '待删快照', savedAt: 1 },
+    'keep-sys': { source: 'system', text: '保留快照', savedAt: 1 },
+  },
+})
+pruneSessionPromptBindings('gone')
+state = useSettings.getState()
+assert.deepEqual(state.promptSessionIds, ['keep-sys'], '删除会话后必须从系统隔离列表移除')
+assert.deepEqual(state.personaSessionIds, ['keep-per'], '删除会话后必须从预设隔离列表移除')
+assert.equal(state.promptLocks['gone'], undefined, '删除会话后必须移除其冻结快照')
+assert.equal(state.promptLocks['keep-sys'].text, '保留快照', '未删除会话的快照必须保留')
+
+// 隔离会话修改提示词后，冻结快照即时同步，下一轮装配即按新内容生效。
+useSettings.setState({
+  systemPrompt: '旧身份',
+  promptSessionIds: ['locked-sys'],
+  promptLocks: { 'locked-sys': { source: 'system', text: '旧身份', savedAt: 1 } },
+})
+setSystemPrompt('新身份')
+state = useSettings.getState()
+assert.equal(state.promptLocks['locked-sys'].text, '新身份', '隔离会话快照必须随提示词修改即时刷新')
+
+// 全量历史替换：只保留仍存在会话的绑定与快照。
+useSettings.setState({
+  promptSessionIds: ['alive', 'gone'],
+  personaSessionIds: ['alive-per', 'gone-per'],
+  promptLocks: {
+    alive: { source: 'system', text: '保留', savedAt: 1 },
+    gone: { source: 'system', text: '丢弃', savedAt: 1 },
+  },
+})
+pruneInvalidSessionPromptBindings(new Set(['alive', 'alive-per']))
+state = useSettings.getState()
+assert.deepEqual(state.promptSessionIds, ['alive'], '全量替换后系统隔离列表只保留有效会话')
+assert.deepEqual(state.personaSessionIds, ['alive-per'], '全量替换后预设隔离列表只保留有效会话')
+assert.equal(state.promptLocks['gone'], undefined, '全量替换后失效快照必须移除')
+assert.equal(state.promptLocks['alive'].text, '保留', '全量替换后有效快照必须保留')
 
 const root = new URL('../', import.meta.url)
 const androidSettings = readFileSync(new URL('src/components/settings/AndroidSettings.tsx', root), 'utf8')

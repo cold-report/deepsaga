@@ -51,6 +51,7 @@ import {
   dismissTokenUsageChip,
   tokenUsageChipDismissed,
   useSettings,
+  resolvePromptIsolation,
 } from '../../services/settings.js'
 import { TokenLimitDialog } from './TokenLimitDialog.js'
 import { TokenUsageChip } from './TokenUsageChip.js'
@@ -145,6 +146,8 @@ export const MessageList = ({
   const systemPrompt = useSettings((state) => state.systemPrompt)
   const systemPromptEnabled = useSettings((state) => state.systemPromptEnabled)
   const promptSessionIds = useSettings((state) => state.promptSessionIds)
+  const personaSessionIds = useSettings((state) => state.personaSessionIds)
+  const suppressionPersona = useSettings((state) => state.suppressionPersona)
   // 只在会话身份/分支结构变化时重查角色卡；流式正文每帧更新时不再重复扫整段消息。
   /* oxlint-disable react-hooks/exhaustive-deps -- 会话对象来自 getState，这些字段仅作为失效信号 */
   const displayCard = useMemo(() => {
@@ -169,18 +172,22 @@ export const MessageList = ({
   const promptText = systemPrompt.trim()
   const promptBound = promptSessionIds === null || promptSessionIds.includes(session.id)
   const sessionHasMessages = session.messages.length > 0
-  // 系统提示词未绑定到本会话时视同空提示词；内置基础扮演不反向覆盖已有历史角色。
-  const handwrittenActive = systemPromptEnabled && Boolean(promptText) && promptBound
+  const { systemIsolated, personaIsolated } = resolvePromptIsolation(promptSessionIds, personaSessionIds, session.id)
+  // 系统提示词未绑定到本会话时视同空提示词；内置基础扮演不反向覆盖已有历史角色；隔离会话不受全局开关影响。
+  const handwrittenActive =
+    (systemPromptEnabled && Boolean(promptText) && promptBound) || (systemIsolated && Boolean(promptText))
   const promptEmpty = !handwrittenActive
   const promptIsDefault = !promptEmpty && promptText === SYSTEM_PROMPT
+  const personaActive = personaIsolated && Boolean(suppressionPersona.trim())
   const suppressionActive =
-    !sessionHasMessages &&
-    basicRoleplayActive({
-      basicRoleplayEnabled,
-      promptEmpty,
-      promptIsDefault,
-      hasActiveCard: Boolean(displayCard),
-    })
+    personaActive ||
+    (!sessionHasMessages &&
+      basicRoleplayActive({
+        basicRoleplayEnabled,
+        promptEmpty,
+        promptIsDefault,
+        hasActiveCard: Boolean(displayCard),
+      }))
   const characterMemoryActive =
     suppressionActive ||
     memoryPoolForDisplayName(

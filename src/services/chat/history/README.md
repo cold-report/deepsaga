@@ -71,4 +71,4 @@ chat_sessions/{session_id}_files/{file_id}_{file_name}  图片原件
 | [zipReader.ts](./zipReader.ts)、[zipWriter.ts](./zipWriter.ts) | ZIP 读写、路径、大小与 CRC 校验 |
 | [../backup.ts](../backup.ts) | 导入导出入口与串行队列 |
 
-支持单卷 ZIP32 的 STORE / DEFLATE，导出用 STORE。不支持 ZIP64、加密、分卷和非 UTF-8 的非 ASCII 文件名。条目名统一按 NFC 比较。没有额外的业务大小上限，但受 ZIP32 容量与运行环境内存限制；导出会生成完整的下载 Blob。
+支持单卷 ZIP32 的 STORE / DEFLATE，导出用 STORE。不支持 ZIP64、加密、分卷和非 UTF-8 的非 ASCII 文件名。条目名统一按 NFC 比较。没有额外的业务大小上限，但受 ZIP32 容量和浏览器内存限制；导出会生成完整的下载 Blob。

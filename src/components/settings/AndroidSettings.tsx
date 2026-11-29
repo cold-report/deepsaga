@@ -261,6 +261,9 @@ type Popup =
   | 'promptSessions'
   | 'personaSessions'
   | 'promptLockNotice'
+  | 'promptIsolation'
+  | 'personaIsolation'
+  | 'isolationNotice'
 
 const parentPage: Record<Page, Page | null> = {
   root: null,
@@ -1145,6 +1148,8 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
   const personaBoundIds = personaSessionIds ?? []
   const promptBoundCount = promptSessionIds === null ? sessions : systemBoundIds.length
   const personaBoundCount = personaSessionIds === null ? sessions : personaBoundIds.length
+  const promptIsolatedCount = promptSessionIds?.length ?? 0
+  const personaIsolatedCount = personaSessionIds?.length ?? 0
   const openPromptSessionPicker = () => {
     setPromptDraftIds(
       promptSessionIds === null
@@ -1178,6 +1183,14 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
       const base = current ?? allSessionIds.filter((id) => !systemBoundIds.includes(id))
       return base.includes(sessionId) ? base.filter((id) => id !== sessionId) : [...base, sessionId]
     })
+  }
+  /** 查看某侧隔离区里已绑定的会话（只读）。 */
+  const openPromptIsolationList = () => setPopup('promptIsolation')
+  const openPersonaIsolationList = () => setPopup('personaIsolation')
+  /** 保存绑定后提示：选中对话进入隔离区，不再叠加全局、内置兜底、角色卡、世界书与场景设定。 */
+  const openIsolationNotice = (source: PromptLockSource) => {
+    setPromptLockSource(source)
+    setPopup('isolationNotice')
   }
   const editor = useApiKeyEditor()
 
@@ -2614,10 +2627,20 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
                 arrow={false}
                 onClick={openPromptSessionPicker}
               />
+              <Row
+                label={tr('已隔离的对话', 'Isolated chats')}
+                value={
+                  promptIsolatedCount > 0
+                    ? tr(`${promptIsolatedCount} 个对话`, `${promptIsolatedCount} chats`)
+                    : tr('未隔离', 'None')
+                }
+                arrow={false}
+                onClick={openPromptIsolationList}
+              />
               <FoldNote tone="caption">
                 {tr(
-                  '这段提示词只对「生效对话」里选中的会话生效，未选中的对话不受影响。从绑定会话新建对话或复制分支时，新会话自动继承这份绑定。它与自定义角色扮演预设同级互斥：两侧已选会话不能重复，自定义预设已选的对话会在本侧置灰。本开关关闭后，文本保留在本机但不注入，按空提示词判定身份，重新开启后恢复注入。\n写入任意有效内容后，官方助手人格开关自动关闭；这里写明的 DeepSeek、GPT、Claude、千问、豆包、Kimi、Gemini、Grok 等模型或产品身份都会按所写身份生效，内部角色锁定不会覆盖。全部身份来源关闭时，才使用内置兜底人设。',
-                  'This prompt affects only chats selected under "Affected chats"; unselected chats are untouched. A new chat or fork created from a bound chat inherits this binding automatically. It is the same level as the custom roleplay preset and their ranges are mutually exclusive: the two sides cannot share a chat, and chats chosen by the custom preset are greyed out here. When this switch is off, your text stays locally but is not injected; identity is treated as an empty prompt, and injection resumes once you turn it back on. Once you write any valid identity, the official assistant persona switch turns off automatically. A stated identity such as DeepSeek, GPT, Claude, Qwen, Doubao, Kimi, Gemini or Grok wins; internal role locking does not override it. The built-in fallback persona is used only when every identity source is off.'
+                  '这段提示词只对「生效对话」里选中的会话生效，未选中的对话不受影响。从绑定会话新建对话或复制分支时，新会话自动继承这份绑定。它与自定义角色扮演预设同级互斥：两侧已选会话不能重复，自定义预设已选的对话会在本侧置灰。\n选中的对话进入隔离区：即使本开关关闭，只要对话未删除且仍在隔离列表中，提示词继续生效；这些对话不再叠加内置兜底人格、角色卡、世界书、场景与基础档案，只按本提示词回应。修改提示词后下一轮即按新内容生效；删除对话会自动从隔离列表与快照中移除。\n写入任意有效内容后，官方助手人格开关自动关闭；这里写明的 DeepSeek、GPT、Claude、千问、豆包、Kimi、Gemini、Grok 等模型或产品身份都会按所写身份生效，内部角色锁定不会覆盖。',
+                  'This prompt affects only chats selected under "Affected chats"; unselected chats are untouched. A new chat or fork created from a bound chat inherits this binding automatically. It is the same level as the custom roleplay preset and their ranges are mutually exclusive: the two sides cannot share a chat, and chats chosen by the custom preset are greyed out here.\nSelected chats enter an isolation zone: even when this switch is off, as long as the chat is not deleted and stays in the isolation list, the prompt keeps working. Those chats no longer stack built-in fallback personas, character cards, worldbook, scenes or profiles; they reply only under this prompt. Editing the prompt applies to the next reply, and deleting a chat removes it from the list and snapshot automatically.\nOnce you write any valid identity, the official assistant persona switch turns off automatically. A stated identity such as DeepSeek, GPT, Claude, Qwen, Doubao, Kimi, Gemini or Grok wins; internal role locking does not override it.'
                 )}
               </FoldNote>
             </Group>
@@ -2694,8 +2717,8 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
                 <div className={styles.promptMeta}>
                   <span>
                     {tr(
-                      '与系统提示词同级且范围互斥：系统提示词已选的对话会置灰，不能重复勾选。从绑定会话新建对话或复制分支时，新会话自动继承这份预设绑定。可以用 {{user}} 指代玩家；写清名字、关系、性格、说话方式和边界，不要写剧情线索或系统规则；与角色卡、档案、世界书或记忆冲突时，以那些既有描述为准。',
-                      'This is the same level as the system prompt and their chat ranges are mutually exclusive: chats already chosen by the system prompt are greyed out and cannot be checked again. A new chat or fork created from a bound chat inherits this preset binding automatically. Use {{user}} for the player; describe name, relationship, temperament, speech and boundaries, not plot clues or system rules. On conflict with cards, profiles, worldbook or memory, those existing descriptions win.'
+                      '与系统提示词同级且范围互斥：系统提示词已选的对话会置灰，不能重复勾选。从绑定会话新建对话或复制分支时，新会话自动继承这份预设绑定。可以用 {{user}} 指代玩家；写清名字、关系、性格、说话方式和边界，不要写剧情线索或系统规则。\n选中的对话进入隔离区：即使基础扮演或预设开关关闭，只要对话未删除且仍在隔离列表中，预设继续生效；不再叠加内置兜底人格、角色卡、世界书、场景与基础档案。修改预设后下一轮即按新内容生效；删除对话会自动从隔离列表与快照中移除。',
+                      'This is the same level as the system prompt and their chat ranges are mutually exclusive: chats already chosen by the system prompt are greyed out and cannot be checked again. A new chat or fork created from a bound chat inherits this preset binding automatically. Use {{user}} for the player; describe name, relationship, temperament, speech and boundaries, not plot clues or system rules.\nSelected chats enter an isolation zone: even when the basic roleplay or preset switch is off, as long as the chat is not deleted and stays in the isolation list, the preset keeps working. Built-in fallback personas, character cards, worldbook, scenes and profiles are not stacked. Editing the preset applies to the next reply, and deleting a chat removes it from the list and snapshot automatically.'
                     )}
                   </span>
                 </div>
@@ -2709,6 +2732,16 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
                 }
                 arrow={false}
                 onClick={openPersonaSessionPicker}
+              />
+              <Row
+                label={tr('已隔离的对话', 'Isolated chats')}
+                value={
+                  personaIsolatedCount > 0
+                    ? tr(`${personaIsolatedCount} 个对话`, `${personaIsolatedCount} chats`)
+                    : tr('未隔离', 'None')
+                }
+                arrow={false}
+                onClick={openPersonaIsolationList}
               />
             </Group>
             <Group label={tr('出戏压制', 'Stay in character')} collapsible>
@@ -4828,7 +4861,11 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
               className={styles.confirm}
               onClick={() => {
                 setSystemPromptBinding(promptDraftIds ?? [])
-                setPopup(null)
+                if ((promptDraftIds ?? []).length > 0) {
+                  openIsolationNotice('system')
+                } else {
+                  setPopup(null)
+                }
               }}
             >
               {tr('保存选择', 'Save selection')}
@@ -4888,7 +4925,11 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
               className={styles.confirm}
               onClick={() => {
                 setPersonaPromptBinding(personaDraftIds ?? [])
-                setPopup(null)
+                if ((personaDraftIds ?? []).length > 0) {
+                  openIsolationNotice('persona')
+                } else {
+                  setPopup(null)
+                }
               }}
             >
               {tr('保存选择', 'Save selection')}
@@ -4922,6 +4963,120 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
               {tr(
                 '已聊过的生效对话已保留本次提示词设定；后续不再跟随全局开关、内置兜底人格或基础扮演变化。若要更新旧对话提示词：重新开启对应开关，勾选当前对话，修改并保存后先刷新一次对话，再关闭开关；取消勾选也会让该对话继续脱离全局影响。',
                 'Existing chats that have already replied keep their saved prompt and will not follow global switches, the built-in fallback persona or basic roleplay. To update an old chat: turn the source back on, select that chat, edit and save, refresh the chat once, then turn the switch off. Deselecting a chat also keeps it isolated from the global setting.'
+              )}
+            </p>
+            <button type="button" className={styles.confirm} onClick={() => setPopup(null)}>
+              {tr('知道了', 'Got it')}
+            </button>
+          </section>
+        </div>
+      ) : null}
+      {popup === 'promptIsolation' ? (
+        <div
+          className={styles.overlay}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setPopup(null)
+            }
+          }}
+        >
+          <section
+            className={styles.choice}
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr('已隔离的对话 · 系统提示词', 'Isolated chats · system prompt')}
+          >
+            <header>{tr('已隔离的对话 · 系统提示词', 'Isolated chats · system prompt')}</header>
+            <p className={styles.choiceHint}>
+              {tr(
+                '这些对话由系统提示词单独接管：即使系统提示词开关关闭，只要对话未删除且仍在列表中，提示词继续生效；不再叠加内置兜底、角色卡、世界书、场景与基础档案。删除对话后会自动从本列表移除。',
+                'These chats are driven solely by the system prompt: even when the system prompt switch is off, the prompt keeps working as long as the chat is not deleted and stays in this list. Built-in fallback personas, character cards, worldbook, scenes and profiles are not stacked. Deleting a chat removes it here automatically.'
+              )}
+            </p>
+            <div className={styles.options} role="list" aria-label={tr('隔离对话', 'Isolated chats')}>
+              {systemBoundIds.length === 0 ? (
+                <p className={styles.message}>{tr('暂无隔离对话', 'No isolated chats')}</p>
+              ) : (
+                sessionSummaries
+                  .filter((session) => systemBoundIds.includes(session.id))
+                  .map((session) => (
+                    <div key={session.id} className={styles.optionText}>
+                      <span>{session.title || t('untitledChat')}</span>
+                    </div>
+                  ))
+              )}
+            </div>
+            <button type="button" className={styles.confirm} onClick={() => setPopup(null)}>
+              {tr('关闭', 'Close')}
+            </button>
+          </section>
+        </div>
+      ) : null}
+      {popup === 'personaIsolation' ? (
+        <div
+          className={styles.overlay}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setPopup(null)
+            }
+          }}
+        >
+          <section
+            className={styles.choice}
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr('已隔离的对话 · 自定义预设', 'Isolated chats · custom preset')}
+          >
+            <header>{tr('已隔离的对话 · 自定义预设', 'Isolated chats · custom preset')}</header>
+            <p className={styles.choiceHint}>
+              {tr(
+                '这些对话由自定义预设单独接管：即使基础扮演或预设开关关闭，只要对话未删除且仍在列表中，预设继续生效；不再叠加内置兜底、角色卡、世界书、场景与基础档案。删除对话后会自动从本列表移除。',
+                'These chats are driven solely by the custom preset: even when the basic roleplay or preset switch is off, the preset keeps working as long as the chat is not deleted and stays in this list. Built-in fallback personas, character cards, worldbook, scenes and profiles are not stacked. Deleting a chat removes it here automatically.'
+              )}
+            </p>
+            <div className={styles.options} role="list" aria-label={tr('隔离对话', 'Isolated chats')}>
+              {personaBoundIds.length === 0 ? (
+                <p className={styles.message}>{tr('暂无隔离对话', 'No isolated chats')}</p>
+              ) : (
+                sessionSummaries
+                  .filter((session) => personaBoundIds.includes(session.id))
+                  .map((session) => (
+                    <div key={session.id} className={styles.optionText}>
+                      <span>{session.title || t('untitledChat')}</span>
+                    </div>
+                  ))
+              )}
+            </div>
+            <button type="button" className={styles.confirm} onClick={() => setPopup(null)}>
+              {tr('关闭', 'Close')}
+            </button>
+          </section>
+        </div>
+      ) : null}
+      {popup === 'isolationNotice' ? (
+        <div
+          className={styles.overlay}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setPopup(null)
+            }
+          }}
+        >
+          <section
+            className={styles.choice}
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr('对话已进入隔离区', 'Chat moved to isolation')}
+          >
+            <header>
+              {promptLockSource === 'persona'
+                ? tr('自定义预设对话已隔离', 'Custom preset chats are isolated')
+                : tr('系统提示词对话已隔离', 'System prompt chats are isolated')}
+            </header>
+            <p className={styles.choiceHint}>
+              {tr(
+                '选中的对话已进入隔离区：后续只按这份提示词/预设回应，不再受全局开关、内置兜底人格、助手身份、角色卡、世界书、场景设定与基础档案影响。只要对话未删除且仍在隔离列表中，即使对应开关关闭，这份提示词也继续生效；修改提示词后下一轮对话即按新内容生效。取消勾选不会清掉已保存的身份设定。',
+                'The selected chats are now isolated: they reply only under this prompt/preset, independent of global switches, built-in fallback personas, assistant identity, character cards, worldbook, scenes and profiles. As long as the chat is not deleted and stays in the list, the prompt keeps working even if its switch is off. Editing the prompt applies to the next reply. Deselecting a chat does not wipe its saved identity.'
               )}
             </p>
             <button type="button" className={styles.confirm} onClick={() => setPopup(null)}>

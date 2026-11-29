@@ -25,7 +25,7 @@ import {
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setSearch, setThinking, setThinkingEffort, useSettings } from '../../services/settings.js'
+import { setSearch, setThinking, setThinkingEffort, useSettings, resolvePromptIsolation } from '../../services/settings.js'
 import { hasAside, splitAsides } from '../../services/chat/aside.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
@@ -179,15 +179,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const promptBound = promptSessionIds === null || (sessionId ? promptSessionIds.includes(sessionId) : false)
   const personaBound = personaSessionIds === null || (sessionId ? personaSessionIds.includes(sessionId) : false)
   const sessionHasMessages = Boolean(session?.messages.length)
-  // 系统提示词未绑定到本会话时视同空提示词；内置基础扮演不反向覆盖已有历史角色。
-  const handwrittenActive = systemPromptEnabled && Boolean(promptText) && promptBound
+  const { systemIsolated, personaIsolated } = resolvePromptIsolation(promptSessionIds, personaSessionIds, sessionId ?? undefined)
+  // 系统提示词未绑定到本会话时视同空提示词；内置基础扮演不反向覆盖已有历史角色；隔离会话不受全局开关影响。
+  const handwrittenActive =
+    (systemPromptEnabled && Boolean(promptText) && promptBound) || (systemIsolated && Boolean(promptText))
   const promptEmpty = !handwrittenActive
   const promptIsDefault = !promptEmpty && promptText === SYSTEM_PROMPT
   const personaExplicit = personaSessionIds !== null
   const personaConfigured = Boolean(
     suppressionPersonaEnabled && basicRoleplayEnabled && suppressionPersona.trim()
   )
-  const personaActive = (personaExplicit || !sessionHasMessages) && personaBound && personaConfigured && !activeCard
+  const personaActive =
+    ((personaExplicit || !sessionHasMessages) && personaBound && personaConfigured && !activeCard) ||
+    (personaIsolated && Boolean(suppressionPersona.trim()))
   const suppressionRoleplay =
     personaActive ||
     (!sessionHasMessages &&

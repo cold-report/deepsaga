@@ -110,6 +110,9 @@ import {
   inheritSystemPromptBinding,
   inheritPersonaPromptBinding,
   upsertPromptLock,
+  resolvePromptIsolation,
+  pruneSessionPromptBindings,
+  pruneInvalidSessionPromptBindings,
   useSettings,
   type PromptLockMap,
   type PromptLockSnapshot,
@@ -883,6 +886,7 @@ export const mergeHistory = async (
     setPinnedSessions(
       dedupePinned([...useSettings.getState().pinnedSessions, ...pinnedIds], validIds)
     )
+    pruneInvalidSessionPromptBindings(validIds)
     set({
       ready: true,
       initError: false,
@@ -1178,6 +1182,8 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
     clearDraft(id)
+    // 会话删除后，从两侧隔离绑定与冻结快照中移除，避免残留指向已删对话。
+    pruneSessionPromptBindings(id)
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
       sessionCache: Object.fromEntries(
@@ -2170,6 +2176,7 @@ const usesCharacterMemory = (sessionId?: string) => {
   const sessionHasMessages = (session?.messages.length ?? 0) > 0
   const locks = resolvePromptLocks(settings.promptLocks, sessionId, sessionHasMessages)
   const effectiveSystemPrompt = locks.system?.text ?? settings.systemPrompt
+  const effectivePersonaPrompt = locks.persona?.text ?? settings.suppressionPersona
   const prompt = effectiveSystemPrompt.trim()
   const promptDefault = prompt === SYSTEM_PROMPT
   const handwrittenGlobalActive = settings.systemPromptEnabled && Boolean(prompt) && promptBound
@@ -2181,9 +2188,21 @@ const usesCharacterMemory = (sessionId?: string) => {
   const personaExplicit = settings.personaSessionIds !== null
   const personaGlobalActive =
     (personaExplicit || !sessionHasMessages) && personaBound && personaGlobalConfigured && !card
+  // 隔离区：显式绑定会话即使全局开关关闭也按该提示词延续，记忆口径与发送链路保持一致。
+  const { systemIsolated, personaIsolated } = resolvePromptIsolation(
+    settings.promptSessionIds,
+    settings.personaSessionIds,
+    sessionId
+  )
+  const isolatedSystem = systemIsolated && !personaIsolated && Boolean(prompt)
+  const isolatedPersona = personaIsolated && !systemIsolated && Boolean(effectivePersonaPrompt.trim())
   // 冻结快照优先于全局开关；已聊过的旧对话不会因全局关闭再被内置兜底或基础扮演覆盖。
-  const handwrittenActive = locks.system ? true : handwrittenGlobalActive && !personaGlobalActive
-  const personaActive = locks.persona ? true : personaGlobalActive && !handwrittenGlobalActive
+  const handwrittenActive = locks.system
+    ? true
+    : isolatedSystem || (handwrittenGlobalActive && !personaGlobalActive)
+  const personaActive = locks.persona
+    ? true
+    : isolatedPersona || (personaGlobalActive && !handwrittenGlobalActive)
   const promptEmpty = !handwrittenActive
   // 空提示词或默认提示词 + 基础扮演模式：没有角色卡也按基础角色扮演写角色记忆。
   const suppressionActive =
@@ -2925,6 +2944,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   // 提示词按会话绑定：null 是旧版未迁移记录，暂按全部继承；显式数组只覆盖选中会话。
   const promptBound = promptSessionIds === null || promptSessionIds.includes(sessionId)
   const personaBound = personaSessionIds === null || personaSessionIds.includes(sessionId)
+  // 隔离区：显式绑定会话的提示词独立生效，不随全局开关、内置兜底、角色卡、世界书或场景变化。
+  const { systemIsolated, personaIsolated } = resolvePromptIsolation(promptSessionIds, personaSessionIds, sessionId)
   // 场景按会话取；旧会话没有快照就按空场景处理，不从全局设置补，避免旧物件跨新对话。
   const sessionScene = sessionForMemory?.scene
     ? normalizeScene(sessionForMemory.scene)
@@ -2950,13 +2971,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const personaExplicit = personaSessionIds !== null
   const personaGlobalActive =
     (personaExplicit || !sessionHasMessages) && personaBound && personaGlobalConfigured && !resolvedCard
+  // 隔离区接管：显式绑定会话即使对应全局开关关闭也保持生效；空文本不进入隔离。
+  const isolatedSystem = systemIsolated && !personaIsolated && !promptRawEmpty
+  const isolatedPersona = personaIsolated && !systemIsolated && Boolean(effectivePersonaPrompt.trim())
   // 冻结快照优先：关闭全局开关后，已有消息的旧对话继续按保存的提示词延续，不被全局、内置兜底或基础扮演覆盖。
-  const handwrittenPromptActive = locks.system ? true : handwrittenGlobalActive && !personaGlobalActive
-  const personaActive = locks.persona ? true : personaGlobalActive && !handwrittenGlobalActive
+  const handwrittenPromptActive = locks.system
+    ? true
+    : isolatedSystem || (handwrittenGlobalActive && !personaGlobalActive)
+  const personaActive = locks.persona
+    ? true
+    : isolatedPersona || (personaGlobalActive && !handwrittenGlobalActive)
   const effectiveHandwrittenActive = handwrittenPromptActive && !personaActive
-  // 角色卡无需手写提示词即可接管：手写身份或自定义预设优先，两者都没有时当前启用卡直接扮演。
-  const activeCard =
-    resolvedCard && !effectiveHandwrittenActive && !personaActive ? resolvedCard : undefined
+  // 隔离会话由提示词单独接管：实体角色卡、世界书、场景、档案与身份行一律不再叠加，避免互相打架。
+  const isolatedShield = effectiveHandwrittenActive || personaActive
+  const activeCard = resolvedCard && !isolatedShield ? resolvedCard : undefined
   const promptEmpty = !effectiveHandwrittenActive
   const promptIsCustom = effectiveHandwrittenActive && !promptIsDefault
   if (effectiveHandwrittenActive) {
@@ -2965,9 +2993,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     upsertPromptLock(sessionId, 'persona', effectivePersonaPrompt)
   }
   // 内置基础扮演只用于空白新会话；已有历史的会话不被全局内置预设反向覆盖，避免污染既有角色。
+  // 隔离会话由用户提示词接管，内置基础扮演与兜底人格一律不再叠加。
   const suppressionActive =
     personaActive ||
-    (!sessionHasMessages &&
+    (!isolatedShield &&
+      !sessionHasMessages &&
       basicRoleplayActive({
         basicRoleplayEnabled,
         promptEmpty,
@@ -3037,7 +3067,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     .filter(Boolean)
     .join('\n')
   const worldEntries =
-    worldbookInject && roleplayActive
+    worldbookInject && roleplayActive && !isolatedShield
       ? selectWorldbookEntries(
           worldbook,
           recentText,
@@ -3056,17 +3086,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   // 卡内开场白也固定在 system：不按消息条数删，是否重复由卡内“只用一次”的文案约束。
   // 有当前人物卡时以卡为准；没有卡且档案开关开启时，才用手写基础档案，避免两套身份在同一段 system 里打架。
   // 档案关闭后不再读取档案里的身份、经历和关系；非空档案名会走下面的轻量身份行。
-  const profileSystem = shouldInjectCharacterProfile({
-    profileEnabled,
-    hasActiveCard: Boolean(activeCard),
-    profile: characterProfile,
-  })
-    ? formatCharacterProfile({
-        profile: characterProfile,
-        name: characterName,
-        userName,
-      })
-    : ''
+  // 隔离会话不叠加基础档案。
+  const profileSystem =
+    !isolatedShield &&
+    shouldInjectCharacterProfile({
+      profileEnabled,
+      hasActiveCard: Boolean(activeCard),
+      profile: characterProfile,
+    })
+      ? formatCharacterProfile({
+          profile: characterProfile,
+          name: characterName,
+          userName,
+        })
+      : ''
   // 压制设定打开且提示词为空/默认时：已填基础档案就沿用档案；档案为空则给内置青梅竹马。
   // 自定义预设在绑定会话内整段替换内置预设。
   const suppressionPersona =
@@ -3076,7 +3109,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   // 档案关闭或为空时不读取整份档案，但仍保留姓名这一条身份展示；
   // 角色卡已提供姓名时直接使用卡内值，不再追加档案姓名。手写身份已明确时不再补内置身份行。
   const identitySystem =
-    !activeCard && !profileSystem && !effectiveHandwrittenActive
+    !activeCard && !profileSystem && !effectiveHandwrittenActive && !personaActive
       ? formatCharacterIdentity({
           name: characterName,
           userName,
@@ -3093,7 +3126,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     !suppressionActive &&
     !promptIsCustom &&
     !activeCard &&
-    !profileSystem
+    !profileSystem &&
+    !isolatedShield
   // 提示词清空时三种身份来源全部不参与；默认提示关闭且无其它身份时，只保留兜底人设与身份行。
   // 角色卡优先于空提示词兜底判断：卡片自带人设即可注入，不必依赖手写提示词。
   const identityBlock = personaActive
@@ -3155,7 +3189,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const dynamicContext = [
     formatNormalMemoryBlock(normalCards, normalCards.length, normalMemoryChars),
     formatMemoryBlock(memoryCards, memoryCards.length, memoryChars),
-    roleplayActive ? formatSceneBlock(sessionScene) : '',
+    roleplayActive && !isolatedShield ? formatSceneBlock(sessionScene) : '',
     formatStoryTurnBlock(activeCard?.story, sessionForMemory),
     formatWorldbookBlock(worldBefore),
     formatWorldbookBlock(worldAfter),

@@ -1107,6 +1107,7 @@ export const setSystemPrompt = (systemPrompt: string) => {
     nextState.systemPromptEnabled = true
   }
   useSettings.setState(nextState)
+  refreshIsolatedPromptLocks('system')
 }
 
 /** 保存系统提示词绑定；与自定义预设同级互斥，两侧已选会话不得重复 */
@@ -1210,6 +1211,25 @@ export const inheritSystemPromptBinding = (sourceSessionId: string, targetSessio
   }
 }
 
+/**
+ * 隔离区判定：只有显式绑定数组里的会话才算被该提示词隔离。
+ * null 是旧版全局继承记录，不进入新隔离模型，仍按既有全局口径处理。
+ * 隔离会话的提示词不随全局开关、内置兜底、角色卡、世界书或场景变化。
+ */
+export const resolvePromptIsolation = (
+  promptSessionIds: string[] | null,
+  personaSessionIds: string[] | null,
+  sessionId: string | undefined
+): { systemIsolated: boolean; personaIsolated: boolean } => {
+  if (!sessionId) {
+    return { systemIsolated: false, personaIsolated: false }
+  }
+  return {
+    systemIsolated: promptSessionIds?.includes(sessionId) ?? false,
+    personaIsolated: personaSessionIds?.includes(sessionId) ?? false,
+  }
+}
+
 /** 从已绑定自定义预设的会话新建 / 分叉会话时，把新会话继承到同一份绑定；全局旧记录保持 null。 */
 export const inheritPersonaPromptBinding = (sourceSessionId: string, targetSessionId: string) => {
   const current = useSettings.getState().personaSessionIds
@@ -1218,6 +1238,78 @@ export const inheritPersonaPromptBinding = (sourceSessionId: string, targetSessi
     write(KEYS.personaSessionIds, JSON.stringify(next))
     useSettings.setState({ personaSessionIds: next })
   }
+}
+
+/** 隔离会话的提示词文本被修改后同步刷新冻结快照：下一轮装配即按新文本生效，无需重发消息。 */
+const refreshIsolatedPromptLocks = (source: PromptLockSource) => {
+  const state = useSettings.getState()
+  const ids = source === 'system' ? state.promptSessionIds : state.personaSessionIds
+  const text = source === 'system' ? state.systemPrompt : state.suppressionPersona
+  if (!ids || !text.trim()) {
+    return
+  }
+  const nextLocks: PromptLockMap = { ...state.promptLocks }
+  let changed = false
+  for (const sessionId of ids) {
+    const current = nextLocks[sessionId]
+    if (current?.source === source && current.text === text) {
+      continue
+    }
+    nextLocks[sessionId] = { source, text, savedAt: Date.now() }
+    changed = true
+  }
+  if (changed) {
+    setPromptLocks(nextLocks)
+  }
+}
+
+/** 删除会话后，从两侧隔离绑定与冻结快照里移除该会话，避免残留指向已删对话。 */
+export const pruneSessionPromptBindings = (sessionId: string) => {
+  if (!sessionId) {
+    return
+  }
+  const state = useSettings.getState()
+  const nextPrompt =
+    state.promptSessionIds === null ? null : state.promptSessionIds.filter((id) => id !== sessionId)
+  const nextPersona =
+    state.personaSessionIds === null ? null : state.personaSessionIds.filter((id) => id !== sessionId)
+  const nextLocks: PromptLockMap = {}
+  for (const [lockId, lock] of Object.entries(state.promptLocks)) {
+    if (lockId !== sessionId) {
+      nextLocks[lockId] = lock
+    }
+  }
+  write(KEYS.promptSessionIds, nextPrompt ? JSON.stringify(nextPrompt) : null)
+  write(KEYS.personaSessionIds, nextPersona ? JSON.stringify(nextPersona) : null)
+  write(KEYS.promptLocks, JSON.stringify(nextLocks))
+  useSettings.setState({
+    promptSessionIds: nextPrompt,
+    personaSessionIds: nextPersona,
+    promptLocks: nextLocks,
+  })
+}
+
+/** 全量历史替换后，裁剪掉指向已不存在会话的隔离绑定与冻结快照。 */
+export const pruneInvalidSessionPromptBindings = (validIds: Set<string>) => {
+  const state = useSettings.getState()
+  const nextPrompt =
+    state.promptSessionIds === null ? null : state.promptSessionIds.filter((id) => validIds.has(id))
+  const nextPersona =
+    state.personaSessionIds === null ? null : state.personaSessionIds.filter((id) => validIds.has(id))
+  const nextLocks: PromptLockMap = {}
+  for (const [lockId, lock] of Object.entries(state.promptLocks)) {
+    if (validIds.has(lockId)) {
+      nextLocks[lockId] = lock
+    }
+  }
+  write(KEYS.promptSessionIds, nextPrompt ? JSON.stringify(nextPrompt) : null)
+  write(KEYS.personaSessionIds, nextPersona ? JSON.stringify(nextPersona) : null)
+  write(KEYS.promptLocks, JSON.stringify(nextLocks))
+  useSettings.setState({
+    promptSessionIds: nextPrompt,
+    personaSessionIds: nextPersona,
+    promptLocks: nextLocks,
+  })
 }
 
 export const setTemperature = (temperature: number | null) => {
@@ -1994,6 +2086,7 @@ export const setSuppressionPersona = (suppressionPersona: string) => {
     nextState.basicRoleplayEnabled = true
   }
   useSettings.setState(nextState)
+  refreshIsolatedPromptLocks('persona')
 }
 
 /**

@@ -60,7 +60,7 @@ import {
   type MemoryTimeFilter,
 } from '../../services/chat/memoryView.js'
 import type { Session } from '../../services/chat/types.js'
-import { resolveUserName, useSettings } from '../../services/settings.js'
+import { resolveUserName, useSettings, resolvePromptIsolation } from '../../services/settings.js'
 import { closeMemoryPanel } from './memoryPanelState.js'
 import styles from './MemoryPanel.module.css'
 
@@ -179,13 +179,18 @@ export const MemoryPanel = ({ session }: { session: Session }) => {
   })
   const promptBound = promptSessionIds === null || promptSessionIds.includes(session.id)
   const personaBound = personaSessionIds === null || personaSessionIds.includes(session.id)
-  const handwrittenActive = systemPromptEnabled && Boolean(systemPrompt.trim()) && promptBound
+  const { systemIsolated, personaIsolated } = resolvePromptIsolation(promptSessionIds, personaSessionIds, session.id)
+  const handwrittenActive =
+    (systemPromptEnabled && Boolean(systemPrompt.trim()) && promptBound) ||
+    (systemIsolated && Boolean(systemPrompt.trim()))
   const sessionHasMessages = (session.messages.length ?? 0) > 0
   const personaExplicit = personaSessionIds !== null
   const personaConfigured = Boolean(
     suppressionPersonaEnabled && basicRoleplayEnabled && suppressionPersona.trim()
   )
-  const personaActive = (personaExplicit || !sessionHasMessages) && personaBound && personaConfigured && !displayCard
+  const personaActive =
+    ((personaExplicit || !sessionHasMessages) && personaBound && personaConfigured && !displayCard) ||
+    (personaIsolated && Boolean(suppressionPersona.trim()))
   const characterMemoryActive =
     (handwrittenActive || personaActive) &&
     memoryPoolForDisplayName(resolvedCharacterName) === 'character'
