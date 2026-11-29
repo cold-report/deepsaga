@@ -21,6 +21,9 @@ import {
 import { normalizeSourceUrl } from '../services/chat/roleplay.js'
 
 /* ---- 01 类型、常量与模块依赖 ---- */
+/** 上次会话的崩溃/卡顿诊断记录键；属于可清理的运行诊断，不是用户数据 */
+export const SESSION_LOG_STORAGE_KEY = 'replica:last-session-log'
+
 /** 最近错误只留摘要，避免诊断包变大；不记录任何消息正文或 API Key */
 type DiagnosticError = { at: string; source: string; message: string }
 
@@ -101,7 +104,7 @@ const describeTarget = (target: EventTarget | null): string => {
 const persistSessionLog = (cleanExit = false) => {
   try {
     localStorage.setItem(
-      'replica:last-session-log',
+      SESSION_LOG_STORAGE_KEY,
       JSON.stringify({
         at: new Date().toISOString(),
         cleanExit,
@@ -113,6 +116,15 @@ const persistSessionLog = (cleanExit = false) => {
     )
   } catch {
     // 配额不足时停止本次诊断落盘并保留内存快照，聊天主流程继续。
+  }
+}
+
+/** 清掉落盘的上次会话诊断记录；内存中的诊断事件不影响聊天主流程，下次落盘会重建。 */
+export const clearSessionLog = (): void => {
+  try {
+    localStorage.removeItem(SESSION_LOG_STORAGE_KEY)
+  } catch {
+    // 存储不可写时跳过，诊断记录本身保留。
   }
 }
 
@@ -239,7 +251,7 @@ export const installDiagnostics = () => {
   // 启动即开始记录，先判断上次是否非正常退出
   recordInteraction('boot', document.body)
   try {
-    const previous = JSON.parse(localStorage.getItem('replica:last-session-log') ?? 'null') as {
+    const previous = JSON.parse(localStorage.getItem(SESSION_LOG_STORAGE_KEY) ?? 'null') as {
       cleanExit?: boolean
       stalls?: Array<{ ms: number }>
       at?: string
@@ -620,7 +632,7 @@ export const collectDiagnosticReport = async () => {
     }
   }
 
-  const previous = readStoredJson('replica:last-session-log')
+  const previous = readStoredJson(SESSION_LOG_STORAGE_KEY)
   facts.push({
     area: '上次运行快照',
     detail: previous ? '有一份，已一并写入日志正文' : '没有（本次是首次记录或已清空）',

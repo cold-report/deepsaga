@@ -18,6 +18,10 @@ import {
   type MemoryImportMode,
 } from '../../services/chat/memoryArchive.js'
 import {
+  clearRuntimeCache,
+  type CacheCleanupReport,
+} from '../../services/chat/cacheCleanup.js'
+import {
   NORMAL_MEMORY_KINDS,
   normalMemoryLabel,
   type NormalMemoryKind,
@@ -254,6 +258,8 @@ type Popup =
   | 'tokenLimit'
   | 'backupInterval'
   | 'memoryExport'
+  | 'memoryExportProgress'
+  | 'clearCache'
   | 'voice'
   | 'logout'
   | 'delete'
@@ -264,6 +270,18 @@ type Popup =
   | 'promptIsolation'
   | 'personaIsolation'
   | 'isolationNotice'
+
+/** 记忆导出子窗口进度：扫描会话 → 打包归档 → 保存文件 → 完成/空结果/失败 */
+type MemoryExportProgress = {
+  phase: 'scan' | 'pack' | 'save' | 'done' | 'empty' | 'error'
+  percent: number
+  done: number
+  total: number
+  cards: number
+  sessions: number
+  name: string
+  message: string
+}
 
 const parentPage: Record<Page, Page | null> = {
   root: null,
@@ -996,6 +1014,10 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
     ...NORMAL_MEMORY_KINDS,
   ])
   const [memoryImportMode, setMemoryImportMode] = useState<MemoryImportMode>('merge')
+  const [memoryExportProgress, setMemoryExportProgress] =
+    useState<MemoryExportProgress | null>(null)
+  const [cacheBusy, setCacheBusy] = useState(false)
+  const [cacheReport, setCacheReport] = useState<CacheCleanupReport | null>(null)
   const [bundleBusy, setBundleBusy] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
   const [updateBusy, setUpdateBusy] = useState(false)
@@ -1458,6 +1480,12 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
       if (blockingBusy) {
         return
       }
+      if (popup === 'memoryExportProgress' && memoryBusy) {
+        return
+      }
+      if (popup === 'memoryExportProgress') {
+        setMemoryExportProgress(null)
+      }
       setPopup(null)
       setFile(null)
       return
@@ -1714,63 +1742,107 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
   }
 
   const performMemoryExport = async (options?: MemoryExportOptions) => {
-    setMemoryStatus({ type: 'info', text: tr('正在整理记忆…', 'Collecting memories…') })
     setMemoryBusy(true)
+    const totalSessions = sessionSummaries.length
+    setMemoryStatus({ type: 'info', text: tr('正在整理记忆…', 'Collecting memories…') })
+    setMemoryExportProgress({
+      phase: 'scan',
+      percent: 0,
+      done: 0,
+      total: totalSessions,
+      cards: 0,
+      sessions: 0,
+      name: '',
+      message: '',
+    })
     try {
       const exported = await exportMemory((done, total) => {
-        if (total > 0) {
-          setMemoryStatus({
-            type: 'info',
-            text: tr(
-              `正在整理记忆：${done}/${total} 个对话`,
-              `Collecting memories: ${done}/${total} chats`
-            ),
-          })
-        }
-      }, options)
-      if (exported.cards === 0) {
+        const percent = total > 0 ? Math.round((done / total) * 80) : 0
+        setMemoryExportProgress((previous) =>
+          previous ? { ...previous, phase: 'scan', percent, done, total } : previous
+        )
         setMemoryStatus({
           type: 'info',
           text: tr(
-            '所选分类尚无记忆卡片。换一个分类或先保存几条记忆再导出。',
-            'No cards in the selected categories. Pick another category or save a few memories first.'
+            `正在整理记忆：${done}/${total} 个对话`,
+            `Collecting memories: ${done}/${total} chats`
           ),
         })
-        return
-      }
-      if (android) {
-        const saved = await saveAndroidHistory(exported.name, exported.blob)
-        setMemoryStatus({
-          type: saved ? 'done' : 'info',
-          text: saved
-            ? tr(
-                `已导出 ${exported.cards} 张卡片（${exported.sessions} 个对话）：${exported.name}`,
-                `Exported ${exported.cards} cards from ${exported.sessions} chats: ${exported.name}`
-              )
-            : tr('已取消保存', 'Save cancelled'),
+      }, options)
+      setMemoryExportProgress((previous) =>
+        previous ? { ...previous, phase: 'pack', percent: 90 } : previous
+      )
+      if (exported.cards === 0) {
+        const message = tr(
+          '所选分类尚无记忆卡片。换一个分类或先保存几条记忆再导出。',
+          'No cards in the selected categories. Pick another category or save a few memories first.'
+        )
+        setMemoryStatus({ type: 'info', text: message })
+        setMemoryExportProgress({
+          phase: 'empty',
+          percent: 100,
+          done: totalSessions,
+          total: totalSessions,
+          cards: 0,
+          sessions: 0,
+          name: '',
+          message,
         })
         return
       }
-      const url = URL.createObjectURL(exported.blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = exported.name
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(url), 10_000)
-      setMemoryStatus({
-        type: 'done',
-        text: tr(
-          `已导出 ${exported.cards} 张卡片：${exported.name}`,
-          `Exported ${exported.cards} cards: ${exported.name}`
-        ),
+      setMemoryExportProgress((previous) =>
+        previous ? { ...previous, phase: 'save', percent: 95 } : previous
+      )
+      let saved = true
+      if (android) {
+        saved = await saveAndroidHistory(exported.name, exported.blob)
+      } else {
+        const url = URL.createObjectURL(exported.blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = exported.name
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      }
+      const message = saved
+        ? tr(
+            `已导出 ${exported.cards} 张卡片（${exported.sessions} 个对话）：${exported.name}`,
+            `Exported ${exported.cards} cards from ${exported.sessions} chats: ${exported.name}`
+          )
+        : tr('已取消保存', 'Save cancelled')
+      setMemoryStatus({ type: saved ? 'done' : 'info', text: message })
+      setMemoryExportProgress({
+        phase: saved ? 'done' : 'empty',
+        percent: 100,
+        done: totalSessions,
+        total: totalSessions,
+        cards: exported.cards,
+        sessions: exported.sessions,
+        name: exported.name,
+        message,
       })
     } catch (error) {
-      setMemoryStatus({
-        type: 'error',
-        text: error instanceof Error ? error.message : String(error),
-      })
+      const message = error instanceof Error ? error.message : String(error)
+      setMemoryStatus({ type: 'error', text: message })
+      setMemoryExportProgress((previous) =>
+        previous ? { ...previous, phase: 'error', message } : previous
+      )
     } finally {
       setMemoryBusy(false)
+    }
+  }
+
+  const closeMemoryExportProgress = () => {
+    setMemoryExportProgress(null)
+    setPopup(null)
+  }
+
+  const runCacheCleanup = async () => {
+    setCacheBusy(true)
+    try {
+      setCacheReport(clearRuntimeCache())
+    } finally {
+      setCacheBusy(false)
     }
   }
 
@@ -4498,6 +4570,26 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
                 </ul>
               </section>
             </Group>
+            <Group label={tr('缓存清理', 'Cache cleanup')} collapsible>
+              <Row
+                label={tr('清理缓存', 'Clear cache')}
+                value={tr(
+                  '清理临时快照与诊断记录，不删对话和记忆',
+                  'Clear temporary snapshots and diagnostics; chats and memories stay'
+                )}
+                disabled={busy || cacheBusy}
+                onClick={() => {
+                  setCacheReport(null)
+                  setPopup('clearCache')
+                }}
+              />
+              <FoldNote tone="caption">
+                {tr(
+                  '只清提示词缓存采样、上次会话诊断日志、非当前会话的内存快照与错误标记；对话、记忆卡片、附件、角色卡、世界书、场景、设置与 API Key 全部保留。下次打开其余会话时会从本机数据库重新读取。',
+                  'Clears prompt cache samples, the last session diagnostic log, non-active memory snapshots and error flags. Chats, memory cards, attachments, cards, worldbook, scenes, settings and the API key are kept; other chats reload from the local database when opened.'
+                )}
+              </FoldNote>
+            </Group>
             {memoryStatus ? (
               <p
                 className={styles.caption}
@@ -5182,66 +5274,68 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
             aria-label={tr('导出记忆', 'Export memories')}
           >
             <header>{tr('导出记忆', 'Export memories')}</header>
-            <p className={styles.choiceHint}>
-              {tr(
-                '先选顶层分类。导出普通记忆时还能勾选对话、代码、用户原话、AI 原话；导入时按分类合并，原分类保持不变。',
-                'Choose the top-level pool first. For normal memory you can also pick dialogue, code, user or AI; imports keep the category.'
-              )}
-            </p>
-            <div
-              className={styles.options}
-              role="radiogroup"
-              aria-label={tr('导出分类', 'Export pool')}
-            >
-              {(
-                [
-                  ['all', tr('全部记忆', 'All memories')],
-                  ['normal', tr('仅普通记忆', 'Normal only')],
-                  ['character', tr('仅角色记忆', 'Character only')],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={memoryExportPool === key}
-                  onClick={() => setMemoryExportPool(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {memoryExportPool === 'normal' ? (
+            <div className={styles.choiceBody}>
+              <p className={styles.choiceHint}>
+                {tr(
+                  '先选顶层分类。导出普通记忆时还能勾选对话、代码、用户原话、AI 原话；导入时按分类合并，原分类保持不变。',
+                  'Choose the top-level pool first. For normal memory you can also pick dialogue, code, user or AI; imports keep the category.'
+                )}
+              </p>
               <div
-                className={styles.memoryLimitPresets}
-                role="group"
-                aria-label={tr('普通记忆子分类', 'Normal categories')}
+                className={styles.options}
+                role="radiogroup"
+                aria-label={tr('导出分类', 'Export pool')}
               >
-                {NORMAL_MEMORY_KINDS.map((kind) => {
-                  const active = memoryExportKinds.includes(kind)
-                  return (
-                    <button
-                      key={kind}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        setMemoryExportKinds((current) =>
-                          active
-                            ? current.length > 1
-                              ? current.filter((item) => item !== kind)
-                              : current
-                            : [...current, kind]
-                        )
-                      }
-                      style={active ? { borderColor: 'var(--dsw-alias-brand-primary)' } : undefined}
-                    >
-                      {active ? '✓ ' : ''}
-                      {normalMemoryLabel(kind)}
-                    </button>
-                  )
-                })}
+                {(
+                  [
+                    ['all', tr('全部记忆', 'All memories')],
+                    ['normal', tr('仅普通记忆', 'Normal only')],
+                    ['character', tr('仅角色记忆', 'Character only')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="radio"
+                    aria-checked={memoryExportPool === key}
+                    onClick={() => setMemoryExportPool(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-            ) : null}
+              {memoryExportPool === 'normal' ? (
+                <div
+                  className={styles.memoryLimitPresets}
+                  role="group"
+                  aria-label={tr('普通记忆子分类', 'Normal categories')}
+                >
+                  {NORMAL_MEMORY_KINDS.map((kind) => {
+                    const active = memoryExportKinds.includes(kind)
+                    return (
+                      <button
+                        key={kind}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setMemoryExportKinds((current) =>
+                            active
+                              ? current.length > 1
+                                ? current.filter((item) => item !== kind)
+                                : current
+                              : [...current, kind]
+                          )
+                        }
+                        style={active ? { borderColor: 'var(--dsw-alias-brand-primary)' } : undefined}
+                      >
+                        {active ? '✓ ' : ''}
+                        {normalMemoryLabel(kind)}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
             <div className={styles.tokenRow}>
               <button className={styles.confirm} type="button" onClick={() => back()}>
                 {tr('取消', 'Cancel')}
@@ -5255,12 +5349,172 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
                     memoryExportPool === 'normal'
                       ? { pool: 'normal', categories: memoryExportKinds }
                       : { pool: memoryExportPool }
-                  setPopup(null)
+                  setPopup('memoryExportProgress')
                   void performMemoryExport(options)
                 }}
               >
                 {tr('开始导出', 'Export')}
               </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {popup === 'memoryExportProgress' ? (
+        <div
+          className={styles.overlay}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              back()
+            }
+          }}
+        >
+          <section
+            className={styles.choice}
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr('导出记忆', 'Export memories')}
+          >
+            <header>{tr('导出记忆', 'Export memories')}</header>
+            <div className={styles.choiceBody}>
+              <p className={styles.choiceHint}>
+                {memoryExportProgress?.phase === 'scan'
+                  ? tr('正在逐个读取会话并收集记忆卡片…', 'Reading chats and collecting memory cards…')
+                  : memoryExportProgress?.phase === 'pack'
+                    ? tr('正在打包归档文件…', 'Packing the archive…')
+                    : memoryExportProgress?.phase === 'save'
+                      ? tr('正在保存到设备…', 'Saving to device…')
+                      : tr('导出完成。', 'Export finished.')}
+              </p>
+              {memoryExportProgress && memoryExportProgress.phase !== 'done' &&
+              memoryExportProgress.phase !== 'empty' &&
+              memoryExportProgress.phase !== 'error' ? (
+                <div
+                  className={styles.exportProgress}
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(memoryExportProgress.percent)}
+                >
+                  <div
+                    className={styles.exportProgressFill}
+                    style={{ width: `${Math.min(100, Math.max(0, memoryExportProgress.percent))}%` }}
+                  />
+                </div>
+              ) : null}
+              <p className={styles.caption} role="status" data-tone={memoryExportProgress?.phase === 'error' ? 'alert' : 'status'}>
+                {memoryExportProgress?.phase === 'scan'
+                  ? tr(
+                      `进度：${memoryExportProgress.done}/${memoryExportProgress.total} 个对话`,
+                      `Progress: ${memoryExportProgress.done}/${memoryExportProgress.total} chats`
+                    )
+                  : memoryExportProgress?.message}
+              </p>
+              {memoryExportProgress && memoryExportProgress.cards > 0 ? (
+                <p className={styles.caption} role="status">
+                  {tr(
+                    `本次归档 ${memoryExportProgress.cards} 张卡片 · ${memoryExportProgress.sessions} 个对话`,
+                    `${memoryExportProgress.cards} cards from ${memoryExportProgress.sessions} chats`
+                  )}
+                </p>
+              ) : null}
+            </div>
+            <div className={styles.tokenRow}>
+              <button
+                className={styles.tokenApply}
+                type="button"
+                disabled={memoryBusy}
+                onClick={closeMemoryExportProgress}
+              >
+                {memoryBusy ? tr('导出中…', 'Exporting…') : tr('关闭', 'Close')}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+      {popup === 'clearCache' ? (
+        <div
+          className={styles.overlay}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              back()
+            }
+          }}
+        >
+          <section
+            className={styles.choice}
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr('清理缓存', 'Clear cache')}
+          >
+            <header>{tr('清理缓存', 'Clear cache')}</header>
+            <div className={styles.choiceBody}>
+              {cacheReport ? (
+                <>
+                  <p className={styles.choiceHint}>
+                    {tr('缓存已清理完成。', 'Cache cleared.')}
+                  </p>
+                  <p className={styles.caption} role="status">
+                    {tr(
+                      `已清理：${cacheReport.cacheSamples} 条提示词采样${
+                        cacheReport.sessionLog ? '、1 份诊断日志' : ''
+                      }、${cacheReport.sessionSnapshots} 个会话内存快照、${
+                        cacheReport.loadErrors + cacheReport.saveErrors
+                      } 个错误标记。`,
+                      `Removed ${cacheReport.cacheSamples} prompt samples${
+                        cacheReport.sessionLog ? ', 1 diagnostic log' : ''
+                      }, ${cacheReport.sessionSnapshots} session snapshots and ${
+                        cacheReport.loadErrors + cacheReport.saveErrors
+                      } error flags.`
+                    )}
+                  </p>
+                  <p className={styles.caption} role="status">
+                    {tr(
+                      '当前会话仍保留在内存中；其余会话下次打开时从本机数据库重新读取。对话、记忆、附件与设置均未改动。',
+                      'The active session stays in memory; other chats reload from the local database. Chats, memories, attachments and settings are unchanged.'
+                    )}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className={styles.choiceHint}>
+                    {tr(
+                      '清理后不影响已有数据，可随时再清。请确认本次清理范围：',
+                      'Cleaning does not affect saved data; you can run it again any time. Confirm what will be cleared:'
+                    )}
+                  </p>
+                  <div className={styles.options}>
+                    <div className={styles.optionNote}>
+                      {tr('会清理：提示词缓存采样、上次会话诊断日志、非当前会话的内存快照与错误标记。',
+                        'Cleared: prompt cache samples, last session diagnostic log, non-active memory snapshots and error flags.')}
+                    </div>
+                    <div className={styles.optionNote}>
+                      {tr('保留：全部对话、记忆卡片、附件、角色卡、世界书、场景、设置与 API Key。',
+                        'Kept: all chats, memory cards, attachments, cards, worldbook, scenes, settings and the API key.')}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+            <div className={styles.tokenRow}>
+              {cacheReport ? (
+                <button className={styles.tokenApply} type="button" onClick={() => back()}>
+                  {tr('关闭', 'Close')}
+                </button>
+              ) : (
+                <>
+                  <button className={styles.confirm} type="button" onClick={() => back()}>
+                    {tr('取消', 'Cancel')}
+                  </button>
+                  <button
+                    className={styles.tokenApply}
+                    type="button"
+                    disabled={busy || cacheBusy}
+                    onClick={() => void runCacheCleanup()}
+                  >
+                    {cacheBusy ? tr('清理中…', 'Clearing…') : tr('清理缓存', 'Clear cache')}
+                  </button>
+                </>
+              )}
             </div>
           </section>
         </div>

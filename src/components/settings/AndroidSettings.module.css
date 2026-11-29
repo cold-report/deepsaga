@@ -679,6 +679,28 @@ a.row:active,
   }
 }
 
+.choiceBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 12px;
+}
+
+.optionNote {
+  padding: 12px 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--settings-muted);
+  border-bottom: 1px solid var(--settings-line);
+
+  &:last-child {
+    border-bottom: 0;
+  }
+}
+
 .options {
   min-height: 0;
   overflow-y: auto;
