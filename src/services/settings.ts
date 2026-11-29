@@ -1003,11 +1003,6 @@ export const setFoldThinking = (foldThinking: boolean) => {
   write(KEYS.foldThinking, String(foldThinking))
   useSettings.setState({ foldThinking })
 }
-export const setLocation = (value: UserLocation | null) => {
-  const location = normalizeLocation(value)
-  write(KEYS.location, location ? JSON.stringify(location) : null)
-  useSettings.setState({ location })
-}
 
 export const setAccentColor = (accentColor: AccentColor) => {
   write(KEYS.accentColor, accentColor)

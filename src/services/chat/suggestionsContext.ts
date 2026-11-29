@@ -561,28 +561,6 @@ export const filterPrematureSuggestions = (
   })
 }
 
-/**
- * 候选去重：先排除上一批建议，再保证本批三条彼此不像。
- * 模型偶尔会只改一个词复读，因此用双字重合度而不是单一字符串相等。
- */
-export const pickFreshSuggestions = (candidates: string[], previous: string[] = []): string[] => {
-  const picked: string[] = []
-  for (const candidate of candidates) {
-    const text = candidate.trim()
-    if (!text || picked.length >= 3) {
-      continue
-    }
-    if (picked.some((item) => suggestionSimilarity(item, text) >= 0.76)) {
-      continue
-    }
-    if (previous.some((item) => suggestionSimilarity(item, text) >= 0.7)) {
-      continue
-    }
-    picked.push(text)
-  }
-  return picked
-}
-
 /** 玩家不在身边时，出现这些词就说明模型又把玩家写成贴身站着。 */
 const misplacedPlayerPattern =
   /(?:你|您)[^。！？\n]{0,6}(?:站|坐)在(?:那|这)|站那儿|站着看|你手边|你屋里|你身后|递(?:给|过)我|把(?:东西|它|那个)递/

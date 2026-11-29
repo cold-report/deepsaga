@@ -1,9 +1,9 @@
 /* ============================================================================
  * 功能区：模型接口 / headers · 自定义请求头
  * 职责：自定义请求头：校验名称与值、过滤禁用头并生成请求头对象，不拼接协议体。
- * 分区：01 类型、契约与依赖；02 核心实现：collect、parseCustomHeaders、hasCustomHeaders
+ * 分区：01 类型、契约与依赖；02 核心实现：collect、parseCustomHeaders
  * 关联：无内部依赖；被 components/settings/AndroidSettings、services/chat/store 引用。
- * 导出：parseCustomHeaders、hasCustomHeaders
+ * 导出：parseCustomHeaders
  * 边界：只处理 HTTP 协议、请求头、流式帧与错误归一化；不维护会话状态、不渲染视图、不写业务数据库。
  * ========================================================================== */
 
@@ -33,7 +33,7 @@ const collect = (pairs: [unknown, unknown][]) => {
   return headers
 }
 
-/* ---- 02 核心实现：collect、parseCustomHeaders、hasCustomHeaders ---- */
+/* ---- 02 核心实现：collect、parseCustomHeaders ---- */
 export const parseCustomHeaders = (raw: string): Record<string, string> => {
   const text = raw.trim()
   if (!text) {
@@ -59,8 +59,6 @@ export const parseCustomHeaders = (raw: string): Record<string, string> => {
       .filter((pair): pair is [string, string] => pair !== null)
   )
 }
-
-export const hasCustomHeaders = (headers: Record<string, string>) => Object.keys(headers).length > 0
 
 /* ============================================================================
  * 功能区：模型接口 / headers 结束

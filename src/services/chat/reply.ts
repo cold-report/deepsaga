@@ -3,11 +3,10 @@
  * 职责：流式回复归并：事件块追加、工具/思考/正文分流、轮次与耗时统计；不写数据库。
  * 分区：01 类型、常量与模块依赖；
  *    02 读取与解析（allowsRefusedContext、settleReply、getReplyText…）；
- *    03 读取与解析（getContextRounds、attachTurnContext、toRequestMessages…）；
- *    04 读取与解析（getThinkingSeconds）
+ *    03 读取与解析（getContextRounds、attachTurnContext、toRequestMessages…）
  * 关联：依赖 services/api/types、services/chat/types、services/settings；
  *    被 services/chat/context、services/chat/customAttachments、services/chat/store、services/speech/voiceCall 引用。
- * 导出：applyEvent、settleReply、getReplyText、getContextRounds、toRequestMessages、getThinkingSeconds
+ * 导出：applyEvent、settleReply、getReplyText、getContextRounds、toRequestMessages
  * 边界：只处理聊天领域的数据、状态转换与提示词装配；不直接渲染视图，不发起职责外的网络请求。
  * ========================================================================== */
 
@@ -355,11 +354,6 @@ export const toRequestMessages = (
   )
   return messages
 }
-
-/* ---- 04 读取与解析（getThinkingSeconds） ---- */
-/** 思考用时（秒），至少 1 秒 */
-export const getThinkingSeconds = (startedAt: number, endedAt: number) =>
-  Math.max(1, Math.round((endedAt - startedAt) / 1000))
 
 /* ============================================================================
  * 功能区：会话与角色核心 / reply 结束

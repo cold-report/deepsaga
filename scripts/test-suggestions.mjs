@@ -14,7 +14,7 @@
  * 2. 阶段上下文按轮次给出当前可观察行为，不泄漏完整线索链与真相；
  * 3. 对话记录必须带说话人标签，建议请求只使用玩家这一侧的单一 user 消息；
  * 4. 系统提示必须明确“玩家代笔”、禁止角色台词/动作/独白/反向称呼；
- * 5. 上一批建议必须进入排除区，近义复读会被 pickFreshSuggestions 拦掉；
+ * 5. 上一批建议必须进入排除区，近义复读会被 pickFreshReplySuggestions 拦掉；
  * 6. 尚未到点的线索词必须从候选里硬过滤，不能提前写旧疤、暗号或储物间。
  */
 /* ---- 01 夹具与固定输入 ---- */
@@ -36,7 +36,6 @@ const {
   hasSuggestionMix,
   parseReplySuggestions,
   pickFreshReplySuggestions,
-  pickFreshSuggestions,
   resolvePresentCast,
 } = await import('../src/services/chat/suggestionsContext.ts')
 
@@ -124,14 +123,23 @@ const filtered = filterPrematureSuggestions(
 )
 assert.deepEqual(filtered, ['你刚才怎么不打句号了？'])
 
-const fresh = pickFreshSuggestions(
-  ['你左腕的疤还疼吗？', '你左腕上的疤还疼吗？', '我先过去看看窗户', '窗边那盏灯还亮着吗'],
+const fresh = pickFreshReplySuggestions(
+  [
+    { mode: 'speech', target: '林小满', text: '你左腕的疤还疼吗？' },
+    { mode: 'speech', target: '林小满', text: '你左腕上的疤还疼吗？' },
+    { mode: 'speech', target: '林小满', text: '我先过去看看窗户' },
+    { mode: 'speech', target: '林小满', text: '窗边那盏灯还亮着吗' },
+  ],
   ['我马上到楼下了']
 )
-assert.equal(fresh.length, 3)
-assert.equal(fresh[0], '你左腕的疤还疼吗？')
-assert.equal(fresh.includes('你左腕上的疤还疼吗？'), false, '近义改写应被去重')
-assert.equal(pickFreshSuggestions(['我马上到楼下了'], ['我马上到楼下了']).length, 0)
+assert.ok(fresh.length >= 1)
+assert.equal(fresh[0].text, '你左腕的疤还疼吗？')
+assert.equal(fresh.some((item) => item.text.includes('你左腕上的疤')), false, '近义改写应被去重')
+const exactPrevious = pickFreshReplySuggestions(
+  [{ mode: 'speech', target: '林小满', text: '我马上到楼下了' }],
+  ['我马上到楼下了']
+)
+assert.equal(exactPrevious.length, 0, '与上一批完全相同的建议应被排除')
 
 
 

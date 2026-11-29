@@ -128,6 +128,7 @@ import type { ImportArchiveResult } from './history/importArchive.js'
 import {
   auditSessionHistory,
   cachedHistoryAudit,
+  forgetHistoryAudit,
   type HistoryAuditStats,
 } from './historyAudit.js'
 import {
@@ -887,6 +888,12 @@ export const mergeHistory = async (
       dedupePinned([...useSettings.getState().pinnedSessions, ...pinnedIds], validIds)
     )
     pruneInvalidSessionPromptBindings(validIds)
+    // 全量历史替换后，丢弃已不存在会话的结算缓存。
+    for (const session of get().sessions) {
+      if (!validIds.has(session.id)) {
+        forgetHistoryAudit(session.id)
+      }
+    }
     set({
       ready: true,
       initError: false,
@@ -1184,6 +1191,8 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     clearDraft(id)
     // 会话删除后，从两侧隔离绑定与冻结快照中移除，避免残留指向已删对话。
     pruneSessionPromptBindings(id)
+    // 同步丢掉该会话的历史结算缓存，避免下次进入拿到旧数字。
+    forgetHistoryAudit(id)
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
       sessionCache: Object.fromEntries(
