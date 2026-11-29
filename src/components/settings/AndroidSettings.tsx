@@ -187,6 +187,7 @@ import {
   setSystemPrompt,
   setSystemPromptBinding,
   setPersonaPromptBinding,
+  setSessionLockEnabled,
   setTemperature,
   setThemePreference,
   setTopP,
@@ -871,6 +872,7 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
     systemPrompt,
     promptSessionIds,
     personaSessionIds,
+    promptLocks,
     temperature,
     topP,
     maxTokens,
@@ -5079,24 +5081,54 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
             aria-label={tr('已隔离的对话 · 系统提示词', 'Isolated chats · system prompt')}
           >
             <header>{tr('已隔离的对话 · 系统提示词', 'Isolated chats · system prompt')}</header>
-            <p className={styles.choiceHint}>
-              {tr(
-                '这些对话由系统提示词单独接管：即使系统提示词开关关闭，只要对话未删除且仍在列表中，提示词继续生效；不再叠加内置兜底、角色卡、世界书、场景与基础档案。删除对话后会自动从本列表移除。',
-                'These chats are driven solely by the system prompt: even when the system prompt switch is off, the prompt keeps working as long as the chat is not deleted and stays in this list. Built-in fallback personas, character cards, worldbook, scenes and profiles are not stacked. Deleting a chat removes it here automatically.'
-              )}
-            </p>
-            <div className={styles.options} role="list" aria-label={tr('隔离对话', 'Isolated chats')}>
-              {systemBoundIds.length === 0 ? (
-                <p className={styles.message}>{tr('暂无隔离对话', 'No isolated chats')}</p>
-              ) : (
-                sessionSummaries
-                  .filter((session) => systemBoundIds.includes(session.id))
-                  .map((session) => (
-                    <div key={session.id} className={styles.optionText}>
-                      <span>{session.title || t('untitledChat')}</span>
-                    </div>
-                  ))
-              )}
+            <div className={styles.choiceBody}>
+              <p className={styles.choiceHint}>
+                {tr(
+                  '勾选的对话由这段系统提示词单独接管；取消勾选不会移除已保存的正文，对话回到全局链路，重新勾选后按保留的提示词恢复生效。删除对话后自动移出本列表。',
+                  'Checked chats reply under this system prompt. Unchecking keeps the saved text but returns the chat to the global chain; rechecking restores the saved prompt. Deleting a chat removes it here.'
+                )}
+              </p>
+              <div
+                className={styles.options}
+                role="listbox"
+                aria-multiselectable="true"
+                aria-label={tr('隔离对话', 'Isolated chats')}
+              >
+                {sessionSummaries
+                  .filter((session) => {
+                    const lock = promptLocks[session.id]
+                    return (lock?.source === 'system' && lock.text.trim()) || systemBoundIds.includes(session.id)
+                  })
+                  .map((session) => {
+                    const lock = promptLocks[session.id]
+                    const active =
+                      lock?.source === 'system' && lock.enabled !== false && systemBoundIds.includes(session.id)
+                    return (
+                      <button
+                        key={session.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={active}
+                        onClick={() => setSessionLockEnabled(session.id, 'system', !active)}
+                      >
+                        <span className={styles.optionText}>
+                          <span>{session.title || t('untitledChat')}</span>
+                          <small>
+                            {active
+                              ? tr('生效中 · 按会话提示词回应', 'Active · replies under session prompt')
+                              : tr('已停用 · 跟随全局提示词', 'Paused · follows global prompt')}
+                          </small>
+                        </span>
+                      </button>
+                    )
+                  })}
+                {sessionSummaries.every((session) => {
+                  const lock = promptLocks[session.id]
+                  return !(lock?.source === 'system' && lock.text.trim()) && !systemBoundIds.includes(session.id)
+                }) ? (
+                  <p className={styles.message}>{tr('暂无隔离对话', 'No isolated chats')}</p>
+                ) : null}
+              </div>
             </div>
             <button type="button" className={styles.confirm} onClick={() => setPopup(null)}>
               {tr('关闭', 'Close')}
@@ -5120,24 +5152,54 @@ const Settings = ({ start, chatFrame }: { start: Page; chatFrame: RefObject<HTML
             aria-label={tr('已隔离的对话 · 自定义预设', 'Isolated chats · custom preset')}
           >
             <header>{tr('已隔离的对话 · 自定义预设', 'Isolated chats · custom preset')}</header>
-            <p className={styles.choiceHint}>
-              {tr(
-                '这些对话由自定义预设单独接管：即使基础扮演或预设开关关闭，只要对话未删除且仍在列表中，预设继续生效；不再叠加内置兜底、角色卡、世界书、场景与基础档案。删除对话后会自动从本列表移除。',
-                'These chats are driven solely by the custom preset: even when the basic roleplay or preset switch is off, the preset keeps working as long as the chat is not deleted and stays in this list. Built-in fallback personas, character cards, worldbook, scenes and profiles are not stacked. Deleting a chat removes it here automatically.'
-              )}
-            </p>
-            <div className={styles.options} role="list" aria-label={tr('隔离对话', 'Isolated chats')}>
-              {personaBoundIds.length === 0 ? (
-                <p className={styles.message}>{tr('暂无隔离对话', 'No isolated chats')}</p>
-              ) : (
-                sessionSummaries
-                  .filter((session) => personaBoundIds.includes(session.id))
-                  .map((session) => (
-                    <div key={session.id} className={styles.optionText}>
-                      <span>{session.title || t('untitledChat')}</span>
-                    </div>
-                  ))
-              )}
+            <div className={styles.choiceBody}>
+              <p className={styles.choiceHint}>
+                {tr(
+                  '勾选的对话由这段自定义预设单独接管；取消勾选不会移除已保存的正文，对话回到全局链路，重新勾选后按保留的预设恢复生效。删除对话后自动移出本列表。',
+                  'Checked chats reply under this custom preset. Unchecking keeps the saved text but returns the chat to the global chain; rechecking restores the saved preset. Deleting a chat removes it here.'
+                )}
+              </p>
+              <div
+                className={styles.options}
+                role="listbox"
+                aria-multiselectable="true"
+                aria-label={tr('隔离对话', 'Isolated chats')}
+              >
+                {sessionSummaries
+                  .filter((session) => {
+                    const lock = promptLocks[session.id]
+                    return (lock?.source === 'persona' && lock.text.trim()) || personaBoundIds.includes(session.id)
+                  })
+                  .map((session) => {
+                    const lock = promptLocks[session.id]
+                    const active =
+                      lock?.source === 'persona' && lock.enabled !== false && personaBoundIds.includes(session.id)
+                    return (
+                      <button
+                        key={session.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={active}
+                        onClick={() => setSessionLockEnabled(session.id, 'persona', !active)}
+                      >
+                        <span className={styles.optionText}>
+                          <span>{session.title || t('untitledChat')}</span>
+                          <small>
+                            {active
+                              ? tr('生效中 · 按会话预设回应', 'Active · replies under session preset')
+                              : tr('已停用 · 跟随全局预设', 'Paused · follows global preset')}
+                          </small>
+                        </span>
+                      </button>
+                    )
+                  })}
+                {sessionSummaries.every((session) => {
+                  const lock = promptLocks[session.id]
+                  return !(lock?.source === 'persona' && lock.text.trim()) && !personaBoundIds.includes(session.id)
+                }) ? (
+                  <p className={styles.message}>{tr('暂无隔离对话', 'No isolated chats')}</p>
+                ) : null}
+              </div>
             </div>
             <button type="button" className={styles.confirm} onClick={() => setPopup(null)}>
               {tr('关闭', 'Close')}

@@ -299,7 +299,7 @@ const resolvePromptLocks = (
     return { system: null, persona: null }
   }
   const lock = promptLocks[sessionId]
-  if (!lock || !lock.text.trim()) {
+  if (!lock || !lock.text.trim() || lock.enabled === false) {
     return { system: null, persona: null }
   }
   return lock.source === 'system'

@@ -22,6 +22,7 @@ import { MemoryPanel } from '../memory/MemoryPanel.js'
 import { MemoryChip } from '../memory/MemoryChip.js'
 import { BalanceUsageAnchor } from '../balance/BalanceUsageAnchor.js'
 import { MobileHeader } from './MobileHeader.js'
+import { SessionPromptDialog } from './SessionPromptDialog.js'
 import styles from './SessionView.module.css'
 
 /* ---- 01 实现：SessionView ---- */
@@ -75,6 +76,7 @@ export const SessionView = memo(function SessionView({
         </div>
       )}
       {memoryOpen ? <MemoryPanel session={session} /> : null}
+      <SessionPromptDialog sessionId={session.id} />
       <MessageList
         session={session}
         streaming={streaming}

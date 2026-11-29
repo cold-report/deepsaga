@@ -102,6 +102,8 @@ export type PromptLockSnapshot = {
   source: PromptLockSource
   text: string
   savedAt: number
+  /** 隔离区勾选状态：false 表示快照保留但已停用，对话回到全局链路；重勾后恢复生效 */
+  enabled: boolean
 }
 
 export type PromptLockMap = Record<string, PromptLockSnapshot>
@@ -813,6 +815,7 @@ const initialPromptLocks = (): PromptLockMap => {
           typeof (entry as PromptLockSnapshot).savedAt === 'number'
             ? (entry as PromptLockSnapshot).savedAt
             : Date.now(),
+        enabled: (entry as PromptLockSnapshot).enabled !== false,
       }
     }
   }
@@ -1143,7 +1146,7 @@ export const freezePromptSourceSessions = (source: PromptLockSource): number => 
   }
   const nextLocks: PromptLockMap = { ...state.promptLocks }
   for (const sessionId of ids) {
-    nextLocks[sessionId] = { source, text, savedAt: Date.now() }
+    nextLocks[sessionId] = { source, text, savedAt: Date.now(), enabled: true }
   }
   setPromptLocks(nextLocks)
   return ids.length
@@ -1162,8 +1165,91 @@ export const upsertPromptLock = (sessionId: string, source: PromptLockSource, te
   }
   setPromptLocks({
     ...state.promptLocks,
-    [sessionId]: { source, text, savedAt: Date.now() },
+    [sessionId]: { source, text, savedAt: Date.now(), enabled: true },
   })
+}
+
+/** 读取某会话保存的会话级系统提示词快照；没有则返回空串（表示沿用全局）。 */
+export const getSessionSystemPrompt = (sessionId: string): string => {
+  const lock = useSettings.getState().promptLocks[sessionId]
+  return lock?.source === 'system' ? lock.text : ''
+}
+
+/**
+ * 保存会话级系统提示词：
+ * - 非空：写入/刷新该会话快照并自动加入隔离区，下一轮按这段提示词生效；
+ * - 留空：清掉该会话快照与隔离绑定，对话回到全局提示词链路。
+ */
+export const setSessionSystemPrompt = (sessionId: string, text: string) => {
+  const trimmed = text.trim()
+  const state = useSettings.getState()
+  const nextLocks: PromptLockMap = { ...state.promptLocks }
+  let nextPromptIds: string[]
+  let nextPersonaIds: string[]
+  if (!trimmed) {
+    const cleared: PromptLockMap = Object.fromEntries(
+      Object.entries(state.promptLocks).filter(([id]) => id !== sessionId)
+    )
+    nextPromptIds = (state.promptSessionIds ?? []).filter((id) => id !== sessionId)
+    nextPersonaIds = (state.personaSessionIds ?? []).filter((id) => id !== sessionId)
+    write(KEYS.promptLocks, JSON.stringify(cleared))
+    write(KEYS.promptSessionIds, JSON.stringify(nextPromptIds))
+    write(KEYS.personaSessionIds, JSON.stringify(nextPersonaIds))
+    useSettings.setState({
+      promptLocks: cleared,
+      promptSessionIds: nextPromptIds,
+      personaSessionIds: nextPersonaIds,
+    })
+    return
+  }
+  nextLocks[sessionId] = { source: 'system', text: trimmed, savedAt: Date.now(), enabled: true }
+  nextPromptIds = [...new Set([...(state.promptSessionIds ?? []), sessionId])]
+  nextPersonaIds = (state.personaSessionIds ?? []).filter((id) => id !== sessionId)
+  write(KEYS.promptLocks, JSON.stringify(nextLocks))
+  write(KEYS.promptSessionIds, JSON.stringify(nextPromptIds))
+  write(KEYS.personaSessionIds, JSON.stringify(nextPersonaIds))
+  useSettings.setState({
+    promptLocks: nextLocks,
+    promptSessionIds: nextPromptIds,
+    personaSessionIds: nextPersonaIds,
+  })
+}
+
+/**
+ * 隔离区勾选开关：只切换快照生效状态，不移除已保存的正文。
+ * 取消勾选后对话回到全局链路；重新勾选后按保留的快照恢复生效。
+ */
+export const setSessionLockEnabled = (
+  sessionId: string,
+  source: PromptLockSource,
+  enabled: boolean
+) => {
+  const state = useSettings.getState()
+  const current = state.promptLocks[sessionId]
+  if (!current || current.source !== source) {
+    return
+  }
+  const nextLocks: PromptLockMap = {
+    ...state.promptLocks,
+    [sessionId]: { ...current, enabled },
+  }
+  const ownKey = source === 'system' ? 'promptSessionIds' : 'personaSessionIds'
+  const otherKey = source === 'system' ? 'personaSessionIds' : 'promptSessionIds'
+  const ownIds = new Set(state[ownKey] ?? [])
+  if (enabled) {
+    ownIds.add(sessionId)
+  } else {
+    ownIds.delete(sessionId)
+  }
+  const nextOther = (state[otherKey] ?? []).filter((id) => id !== sessionId)
+  write(KEYS[ownKey], JSON.stringify([...ownIds]))
+  write(KEYS[otherKey], JSON.stringify(nextOther))
+  write(KEYS.promptLocks, JSON.stringify(nextLocks))
+  useSettings.setState({
+    [ownKey]: [...ownIds],
+    [otherKey]: nextOther,
+    promptLocks: nextLocks,
+  } as Partial<Settings>)
 }
 
 /** 复位角色表达设定时清理旧快照；不传来源则清空全部会话冻结身份。 */
@@ -1250,7 +1336,12 @@ const refreshIsolatedPromptLocks = (source: PromptLockSource) => {
     if (current?.source === source && current.text === text) {
       continue
     }
-    nextLocks[sessionId] = { source, text, savedAt: Date.now() }
+    nextLocks[sessionId] = {
+      source,
+      text,
+      savedAt: Date.now(),
+      enabled: current?.enabled !== false,
+    }
     changed = true
   }
   if (changed) {

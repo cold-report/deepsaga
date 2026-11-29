@@ -34,6 +34,19 @@
   flex-shrink: 0;
 }
 
+.prompt {
+  flex-shrink: 0;
+
+  svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  &[data-active='true'] {
+    color: var(--dsw-alias-brand-text, #426efe);
+  }
+}
+
 [data-android] .memorySlot {
   margin-right: 2px;
 }

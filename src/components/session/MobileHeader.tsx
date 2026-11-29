@@ -9,13 +9,18 @@
  * ========================================================================== */
 
 import { useEffect, useState } from 'react'
-import { IconMenuOutline20, IconNewChatOutline20 } from '../base/icons.js'
+import {
+  IconEditOutline16,
+  IconMenuOutline20,
+  IconNewChatOutline20,
+} from '../base/icons.js'
 import { MemoryChip } from '../memory/MemoryChip.js'
 import { useTranslate } from '../../i18n/index.js'
 import { android } from '../../app/android.js'
 import { useIsAndroidWide } from '../../app/viewport.js'
 import { newChat, useChatStore } from '../../services/chat/store.js'
 import { setAutoRead, useSettings } from '../../services/settings.js'
+import { openSessionPromptDialog } from './sessionPromptState.js'
 import { stopReadAloud, useReadAloud } from '../../services/speech/readAloud.js'
 import { AndroidSound } from '../base/AndroidIcons.js'
 import { IconButton } from '../base/IconButton.js'
@@ -52,6 +57,13 @@ export const MobileHeader = ({
   const readStatus = useReadAloud((state) => state.status)
   const reading = readStatus !== 'idle'
   const activeId = useChatStore((state) => state.activeId)
+  const promptLocks = useSettings((state) => state.promptLocks)
+  const locale = useSettings((state) => state.locale)
+  const tr = (chinese: string, english: string) => (locale === 'zh-CN' ? chinese : english)
+  const sessionLock = activeId ? promptLocks[activeId] : undefined
+  const promptIsolated = Boolean(
+    sessionLock?.source === 'system' && sessionLock.enabled !== false && sessionLock.text.trim()
+  )
   const [callPending, setCallPending] = useState(false)
   const memoryBadge = useSettings((state) => state.memoryBadge)
   // 有新卡片写入时换一个 key 重新挂载胶囊，让弹动动画重播
@@ -138,6 +150,18 @@ export const MobileHeader = ({
             <span className={styles.memorySlot} key={pulseKey}>
               <MemoryChip count={memoryCount} onClick={onOpenMemory} pulse={pulseKey > 0} />
             </span>
+          ) : null}
+          {activeId ? (
+            <IconButton
+              size="xl"
+              tone="primary"
+              className={styles.prompt}
+              data-active={promptIsolated ? 'true' : undefined}
+              icon={<IconEditOutline16 />}
+              aria-label={tr('本对话系统提示词', 'System prompt for this chat')}
+              aria-pressed={promptIsolated}
+              onClick={openSessionPromptDialog}
+            />
           ) : null}
           <IconButton
             size="xl"

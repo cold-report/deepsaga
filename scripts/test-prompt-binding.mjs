@@ -44,6 +44,9 @@ const {
   resolvePromptIsolation,
   pruneSessionPromptBindings,
   pruneInvalidSessionPromptBindings,
+  getSessionSystemPrompt,
+  setSessionSystemPrompt,
+  setSessionLockEnabled,
 } = await import('../src/services/settings.ts')
 
 useSettings.setState({
@@ -213,6 +216,34 @@ assert.deepEqual(state.personaSessionIds, ['alive-per'], '全量替换后预设�
 assert.equal(state.promptLocks['gone'], undefined, '全量替换后失效快照必须移除')
 assert.equal(state.promptLocks['alive'].text, '保留', '全量替换后有效快照必须保留')
 
+// 会话级提示词快捷入口：填写即自动进入隔离区，留空回到全局；取消勾选不移除正文。
+useSettings.setState({ promptSessionIds: [], personaSessionIds: [], promptLocks: {} })
+setSessionSystemPrompt('quick-a', '  本对话专属提示词  ')
+state = useSettings.getState()
+assert.equal(getSessionSystemPrompt('quick-a'), '本对话专属提示词', '会话级快照应回填已保存正文')
+assert.equal(state.promptLocks['quick-a'].source, 'system', '会话级快照来源应为系统提示词')
+assert.equal(state.promptLocks['quick-a'].enabled, true, '新保存快照默认生效')
+assert.ok(state.promptSessionIds.includes('quick-a'), '填写后自动加入系统隔离列表')
+assert.ok(!state.personaSessionIds.includes('quick-a'), '系统侧会话不得同时留在预设列表')
+
+setSessionLockEnabled('quick-a', 'system', false)
+state = useSettings.getState()
+assert.equal(state.promptLocks['quick-a'].enabled, false, '取消勾选只停用快照、保留正文')
+assert.ok(!state.promptSessionIds.includes('quick-a'), '停用会话从隔离列表移除、回到全局链路')
+assert.equal(state.promptLocks['quick-a'].text, '本对话专属提示词', '停用后正文不得被移除')
+
+setSessionLockEnabled('quick-a', 'system', true)
+state = useSettings.getState()
+assert.equal(state.promptLocks['quick-a'].enabled, true, '重新勾选后快照恢复生效')
+assert.ok(state.promptSessionIds.includes('quick-a'), '重新勾选会话回到隔离列表')
+
+setSessionSystemPrompt('quick-a', '   ')
+state = useSettings.getState()
+assert.equal(getSessionSystemPrompt('quick-a'), '', '留空后不返回会话级正文、跟随全局')
+assert.equal(state.promptLocks['quick-a'], undefined, '留空后快照被清除')
+assert.ok(!state.promptSessionIds.includes('quick-a'), '留空后从系统隔离列表移除')
+assert.ok(!state.personaSessionIds.includes('quick-a'), '留空后从预设隔离列表移除')
+
 const root = new URL('../', import.meta.url)
 const androidSettings = readFileSync(new URL('src/components/settings/AndroidSettings.tsx', root), 'utf8')
 
@@ -229,12 +260,17 @@ assert.match(androidSettings, /const disabled = personaBoundIds\.includes\(sessi
 assert.match(androidSettings, /const disabled = systemBoundIds\.includes\(session\.id\)/, '预设侧必须置灰系统已选会话')
 assert.match(androidSettings, /setPersonaPromptBinding\(personaDraftIds \?\? \[\]\)/, '预设弹窗确认必须落盘绑定')
 assert.match(androidSettings, /setSystemPromptBinding\(promptDraftIds \?\? \[\]\)/, '系统弹窗确认必须落盘绑定')
+assert.match(androidSettings, /setSessionLockEnabled\(session\.id, 'system', !active\)/, '系统隔离区勾选必须切换生效状态')
+assert.match(androidSettings, /setSessionLockEnabled\(session\.id, 'persona', !active\)/, '预设隔离区勾选必须切换生效状态')
 
 const settingsSource = readFileSync(new URL('src/services/settings.ts', root), 'utf8')
 assert.match(settingsSource, /personaSessionIds: string\[\] \| null/, '设置类型必须携带预设会话绑定')
 assert.match(settingsSource, /personaSessionIds: 'replica:persona-session-ids'/, '预设绑定必须有独立存储键')
 assert.match(settingsSource, /promptLocks: PromptLockMap/, '设置类型必须携带会话冻结快照')
 assert.match(settingsSource, /promptLocks: 'replica:prompt-locks'/, '冻结快照必须有独立存储键')
+assert.match(settingsSource, /export const getSessionSystemPrompt/, '会话级提示词读取入口必须存在')
+assert.match(settingsSource, /export const setSessionSystemPrompt/, '会话级提示词保存入口必须存在')
+assert.match(settingsSource, /export const setSessionLockEnabled/, '隔离区勾选开关入口必须存在')
 assert.match(
   settingsSource,
   /systemPromptEnabled: read\(KEYS\.systemPromptEnabled\) === 'true'/,
