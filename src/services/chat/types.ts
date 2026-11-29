@@ -198,22 +198,17 @@ export const isReadableSummary = (value: unknown): value is SessionSummary => {
   )
 }
 
-/** 会话正文可读的最低要求：id 对得上、messages 是数组、每条消息有 id 与 role */
+/**
+ * 会话正文可读的最低要求：摘要字段齐全、messages 是数组。
+ * 单条消息缺 id / role 等残缺条目不在此整段否决，交给 normalizeSession 逐条剔除，
+ * 避免一条坏消息让整段导入历史被判定为不可读而打不开、发不出。
+ */
 export const isReadableSession = (value: unknown): value is Session => {
   if (!isReadableSummary(value)) {
     return false
   }
   const record = value as unknown as Record<string, unknown>
-  if (!Array.isArray(record.messages)) {
-    return false
-  }
-  return record.messages.every(
-    (message) =>
-      Boolean(message) &&
-      typeof message === 'object' &&
-      typeof (message as Record<string, unknown>).id === 'string' &&
-      typeof (message as Record<string, unknown>).role === 'string'
-  )
+  return Array.isArray(record.messages)
 }
 
 /* ============================================================================

@@ -9,24 +9,177 @@
  * 边界：只处理聊天领域的数据、状态转换与提示词装配；不直接渲染视图，不发起职责外的网络请求。
  * ========================================================================== */
 
-import type { Message, Session } from './types.js'
+import type {
+  AssistantMessage,
+  FileAttachment,
+  Message,
+  Session,
+  UserMessage,
+} from './types.js'
+import type { ChatModel, MessageUsage, StopDetails, StopReason } from '../api/types.js'
+import type { UploadedImage } from '../imageUpload.js'
 
 /* ---- 01 类型、契约与依赖 ---- */
 /** 最近一次算出的可见路径：会话对象变化时重新计算，单条正文更新时只替换路径中对应的一端。 */
 let pathCache: { session: Session; path: Message[] } | null = null
-/** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。 */
-export const normalizeSession = (session: Session): Session =>
-  session.rootMessageId !== undefined
-    ? session
-    : {
-        ...session,
-        rootMessageId: session.messages[0]?.id ?? null,
-        messages: session.messages.map((message, index, messages) => ({
-          ...message,
-          parentId: messages[index - 1]?.id ?? null,
-          selectedChildId: messages[index + 1]?.id,
-        })),
-      }
+
+const VALID_REPLY_STATUS = new Set<AssistantMessage['status']>([
+  'pending',
+  'streaming',
+  'done',
+  'stopped',
+  'error',
+])
+
+/** 附件元数据兜底：缺 id 直接丢弃，其余字段按类型回退，保证下游不读到 null 形状。 */
+const sanitizeFile = (raw: unknown): FileAttachment | null => {
+  if (!raw || typeof raw !== 'object') {
+    return null
+  }
+  const file = raw as Record<string, unknown>
+  if (typeof file.id !== 'string' || file.id.length === 0) {
+    return null
+  }
+  const sanitized: FileAttachment = {
+    id: file.id,
+    serverId: typeof file.serverId === 'string' ? file.serverId : null,
+    name: typeof file.name === 'string' && file.name ? file.name : '附件',
+    size: typeof file.size === 'number' && Number.isFinite(file.size) ? file.size : 0,
+    isImage: Boolean(file.isImage),
+    mimeType: typeof file.mimeType === 'string' ? file.mimeType : '',
+  }
+  if (file.serverImage && typeof file.serverImage === 'object') {
+    sanitized.serverImage = file.serverImage as UploadedImage
+  }
+  return sanitized
+}
+
+/** 单条消息兜底：丢弃缺 id / 角色非法的条目，把缺失的数组、字符串、状态补成合法形状。 */
+const sanitizeMessage = (raw: unknown): Message | null => {
+  if (!raw || typeof raw !== 'object') {
+    return null
+  }
+  const message = raw as Record<string, unknown>
+  if (typeof message.id !== 'string' || message.id.length === 0) {
+    return null
+  }
+  const role: Message['role'] | null =
+    message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : null
+  if (!role) {
+    return null
+  }
+  const createdAt =
+    typeof message.createdAt === 'number' && Number.isFinite(message.createdAt)
+      ? message.createdAt
+      : 0
+  if (role === 'user') {
+    const files = Array.isArray(message.files)
+      ? message.files.map(sanitizeFile).filter((file): file is FileAttachment => file !== null)
+      : []
+    const user: UserMessage = {
+      ...message,
+      id: message.id,
+      role: 'user',
+      createdAt,
+      content: typeof message.content === 'string' ? message.content : '',
+      files,
+    }
+    if (Array.isArray(message.memories)) {
+      user.memories = message.memories
+    }
+    return user
+  }
+  const blocks = Array.isArray(message.blocks)
+    ? message.blocks.filter((block) => block && typeof block === 'object')
+    : []
+  const status = VALID_REPLY_STATUS.has(message.status as AssistantMessage['status'])
+    ? (message.status as AssistantMessage['status'])
+    : 'done'
+  const assistant: AssistantMessage = {
+    ...message,
+    id: message.id,
+    role: 'assistant',
+    createdAt,
+    model: typeof message.model === 'string' ? (message.model as ChatModel) : null,
+    status,
+    blocks,
+  }
+  if (typeof message.thinking === 'boolean') {
+    assistant.thinking = message.thinking
+  }
+  if (typeof message.search === 'boolean') {
+    assistant.search = message.search
+  }
+  if (typeof message.latestReminder === 'string') {
+    assistant.latestReminder = message.latestReminder
+  }
+  if (message.stopReason != null) {
+    assistant.stopReason = message.stopReason as StopReason
+  }
+  if (message.stopDetails != null) {
+    assistant.stopDetails = message.stopDetails as StopDetails
+  }
+  if (message.error != null) {
+    assistant.error = message.error as AssistantMessage['error']
+  }
+  if (message.usage != null) {
+    assistant.usage = message.usage as MessageUsage
+  }
+  if (Array.isArray(message.usageHistory)) {
+    assistant.usageHistory = message.usageHistory
+  }
+  if (Array.isArray(message.memories)) {
+    assistant.memories = message.memories
+  }
+  return assistant
+}
+
+/**
+ * 将会话消息规范化为可装配的形状：清洗非法条目、去重、补齐缺失字段，
+ * 并修复断裂的分支链接。导入归档或旧库记录字段缺失时，先在这里降级，
+ * 避免一条坏消息让整段历史在打开 / 发送时抛错。
+ */
+export const normalizeSession = (session: Session): Session => {
+  const rawMessages = Array.isArray(session.messages) ? session.messages : []
+  const seen = new Set<string>()
+  const messages: Message[] = []
+  for (const raw of rawMessages) {
+    const message = sanitizeMessage(raw)
+    if (!message || seen.has(message.id)) {
+      continue
+    }
+    seen.add(message.id)
+    messages.push(message)
+  }
+  const byId = new Map(messages.map((message) => [message.id, message]))
+  const legacyLinear = session.rootMessageId === undefined
+  messages.forEach((message, index) => {
+    const previous = messages[index - 1]
+    const next = messages[index + 1]
+    if (legacyLinear) {
+      // 旧版线性记录没有分支链接：按列表顺序重建父子链。
+      message.parentId = previous?.id ?? null
+      message.selectedChildId = next?.id ?? undefined
+      return
+    }
+    // 已是分支结构：只丢弃指向已不存在节点的链接，不按数组顺序臆造分叉关系。
+    message.parentId =
+      typeof message.parentId === 'string' && byId.has(message.parentId)
+        ? message.parentId
+        : message.parentId === null
+          ? null
+          : previous?.id ?? null
+    message.selectedChildId =
+      typeof message.selectedChildId === 'string' && byId.has(message.selectedChildId)
+        ? message.selectedChildId
+        : undefined
+  })
+  const rootMessageId =
+    typeof session.rootMessageId === 'string' && byId.has(session.rootMessageId)
+      ? session.rootMessageId
+      : (messages[0]?.id ?? null)
+  return { ...session, messages, rootMessageId }
+}
 
 /** 展示内容与请求上下文共用当前选中的分支路径。 */
 export const getVisibleMessages = (session: Session): Message[] => {

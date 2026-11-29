@@ -11,6 +11,7 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb'
 import { createId } from '../../utils/id.js'
 import { mergeSessions } from './history/mergeSessions.js'
+import { normalizeSession } from './branches.js'
 import {
   isReadableSession,
   isReadableSummary,
@@ -266,7 +267,8 @@ export const loadSession = async (id: string): Promise<Session | undefined> => {
     reportStorageError('skip unreadable session')(new Error(`Session ${id} is malformed`))
     return undefined
   }
-  return stored
+  // 读取出口统一做兜底归一：残缺消息在此逐条剔除并修复链接，下游渲染 / 发送不再遇到坏结构。
+  return normalizeSession(stored)
 }
 
 /** 在单次只读事务中按游标流式扫描会话，避免逐条开事务或一次性将全部会话驻留内存。 */

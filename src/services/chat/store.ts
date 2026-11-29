@@ -877,8 +877,9 @@ export const mergeHistory = async (
       if (Object.hasOwn(refreshedCache, id) || id === activeId) {
         const refreshed = await db.loadSession(id)
         if (refreshed) {
+          // 合并提交后的缓存副本同样走兜底归一：残缺归档消息不会绕过清洗直接进入发送上下文。
+          refreshedCache[id] = settleInterrupted(normalizeSession(refreshed))
           touchSession(id)
-          refreshedCache[id] = refreshed
         }
       }
     }
@@ -1271,6 +1272,11 @@ export const sendMessage = (targetSessionId: string | null) => {
     sessionId !== null &&
     (deletingSessions.has(sessionId) || getStreamController(sessionId) || !getSession(sessionId))
   ) {
+    // 会话详情尚未从本地库水合完成（导入后首次打开、列表刚刷新）：触发后台加载，
+    // 加载入缓存后输入框会重新渲染；此刻不静默丢弃，也不把半截会话带进请求。
+    if (sessionId !== null && !getSession(sessionId) && get().sessions.some((item) => item.id === sessionId)) {
+      void ensureSessionLoaded(sessionId)
+    }
     return false
   }
   if (sessionId === null) {
